@@ -58,6 +58,9 @@ func _ready() -> void:
 	var mb := InputEventMouseButton.new()
 	mb.button_index = MOUSE_BUTTON_LEFT
 	InputMap.action_add_event("attack", mb)
+	var mb2 := InputEventMouseButton.new()
+	mb2.button_index = MOUSE_BUTTON_RIGHT
+	InputMap.action_add_event("heavy", mb2)
 	for action in BUTTONS:
 		var ev := InputEventJoypadButton.new()
 		ev.button_index = BUTTONS[action]

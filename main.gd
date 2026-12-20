@@ -58,6 +58,7 @@ var cam_dist := 6.4
 var _cam_fixed := false
 var _cam_pos := Vector3(-9.5, 4.0, 8.0)
 var _v_was_down := false
+var _cursor_free := false
 const CAM_SENS := 0.0038
 
 # 测试
@@ -147,10 +148,16 @@ func _ready() -> void:
 	_start_room(1)
 
 func _unhandled_input(event: InputEvent) -> void:
-	if event is InputEventMouseMotion and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT):
+	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		# 鼠标滑动直接转视角（无需按键）
 		cam_yaw -= event.relative.x * CAM_SENS
 		cam_pitch = clampf(cam_pitch - event.relative.y * CAM_SENS * 0.8, -0.85, 0.25)
+	elif event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+		_cursor_free = true
 	elif event is InputEventMouseButton and event.pressed:
+		if _cursor_free:
+			_cursor_free = false
+			return
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
 			cam_dist = clampf(cam_dist - 0.5, 3.6, 10.0)
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
@@ -191,7 +198,7 @@ func _build_hud() -> void:
 	_combo_label = _mk(root, Vector2(16, 74), 15, Color(1.0, 0.86, 0.35))
 	_toast_label = _mk(root, Vector2(330, 96), 15, Color(1.0, 0.9, 0.45))
 	_hint_label = _mk(root, Vector2(16, 508), 10, Color(1, 1, 1, 0.55))
-	_hint_label.text = "WASD移动  按住鼠标右键拖动=转视角  滚轮缩放  V=固定镜头  J/左键轻击  K重击(↑上挑 ↓下劈 ←→突刺 原地回旋斩)  L弹幕  M弹反  E处决  空格冲刺/蓄力斩  Tab帮助"
+	_hint_label.text = "WASD移动  滑动鼠标=转视角  滚轮缩放  V=固定镜头  Esc=释放鼠标  左键/J轻击  右键/K重击(↑上挑 ↓下劈 ←→突刺 原地回旋斩)  L弹幕  M弹反  E处决  空格冲刺/蓄力斩  Tab帮助"
 
 	_hurt_flash = ColorRect.new()
 	_hurt_flash.color = Color(1.0, 0.15, 0.2, 0.0)
@@ -439,6 +446,7 @@ func _process(delta: float) -> void:
 			_combo_label.text = ""
 	_hurt_flash_t = maxf(0.0, _hurt_flash_t - delta)
 	_hurt_flash.color.a = 0.32 * clampf(_hurt_flash_t / 0.35, 0.0, 1.0)
+	_update_mouse_mode()
 	# V 切换镜头模式
 	if Input.is_key_pressed(KEY_V) and not _v_was_down:
 		_cam_fixed = not _cam_fixed
@@ -476,6 +484,12 @@ func _process(delta: float) -> void:
 		get_tree().reload_current_scene()
 	if _demo:
 		_demo_step(delta)
+
+func _update_mouse_mode() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var free := get_tree().paused or _pending_upgrade or _victory_shown or _cursor_free
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if free else Input.MOUSE_MODE_CAPTURED
 
 func _update_camera(delta: float) -> void:
 	player.cam_yaw = cam_yaw

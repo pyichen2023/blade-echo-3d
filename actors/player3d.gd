@@ -94,6 +94,9 @@ var _body_mat: StandardMaterial3D
 var _sword: MeshInstance3D
 var _ring: MeshInstance3D
 var _ring_mat: StandardMaterial3D
+var _model: Node3D
+var _model_body_mat: StandardMaterial3D
+const MODEL_PATH := "res://assets/models/player.glb"
 
 func _ready() -> void:
 	add_to_group("player")
@@ -166,6 +169,8 @@ func _ready() -> void:
 	_ring.scale = Vector3(0.9, 1.0, 0.9)
 	add_child(_ring)
 
+	_setup_model()
+
 	hitbox = Hitbox3D.new()
 	hitbox.name = "Hitbox"
 	add_child(hitbox)
@@ -176,6 +181,30 @@ func _ready() -> void:
 	hurtbox.position.y = HIT_HEIGHT
 	add_child(hurtbox)
 	hurtbox.hurt.connect(_on_hurt)
+
+## 加载 Blender 建模的 GLB（有就用模型，没有就退回程序化胶囊）
+func _setup_model() -> void:
+	if not ResourceLoader.exists(MODEL_PATH):
+		return
+	var ps := load(MODEL_PATH) as PackedScene
+	if ps == null:
+		return
+	_model = ps.instantiate()
+	add_child(_model)
+	_body.visible = false
+	_sword.visible = false
+	_collect_mats(_model)
+
+func _collect_mats(node: Node) -> void:
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		if mi.mesh != null:
+			for i in mi.mesh.get_surface_count():
+				var m := mi.get_active_material(i)
+				if m is StandardMaterial3D and m.resource_name == "Body":
+					_model_body_mat = m
+	for c in node.get_children():
+		_collect_mats(c)
 
 func _input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion:
@@ -803,8 +832,12 @@ func _update_visuals(delta: float = 0.016) -> void:
 		c = Color("#bff3ff")
 	_body_mat.albedo_color = c
 	_body_mat.emission = Color(c.r * 0.5, c.g * 0.6, c.b * 0.7)
-	# 刀：攻击时伸长
-	_sword.visible = state == State.ATTACK
+	if _model_body_mat != null:
+		_model_body_mat.albedo_color = c
+		_model_body_mat.emission = Color(c.r * 0.5, c.g * 0.6, c.b * 0.7)
+		_model_body_mat.emission_energy_multiplier = 0.35 if state == State.FREE else 0.9
+	# 刀：攻击时伸长（用了 GLB 模型时隐藏程序化刀）
+	_sword.visible = state == State.ATTACK and _model == null
 	var len_scale := 1.0
 	if state == State.ATTACK:
 		len_scale = 1.25
