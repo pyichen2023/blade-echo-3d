@@ -1,0 +1,768 @@
+extends Node3D
+## 《刃影残响 3D》主场景：波次 / 房间 / 三选一 / Boss / 教学（3D 版）
+
+const HALF_X := 12.0
+const HALF_Z := 8.0
+const DOOR_ZONE := Rect2(10.2, -2.2, 1.8, 4.4)   # XZ 平面上的光门区域
+const BOSS_ROOM := 5
+const FONT_PATH := "res://assets/fonts/ui.ttf"
+const COMBO_TIMEOUT := 2.2
+const SPAWN_POINTS := [
+	Vector3(9.5, 0, -5.5), Vector3(9.5, 0, 5.5), Vector3(-9.5, 0, -5.5), Vector3(-9.5, 0, 5.5),
+	Vector3(0, 0, -6.2), Vector3(0, 0, 6.2), Vector3(-10.0, 0, 0), Vector3(9.0, 0, 0),
+]
+
+var arena: Arena3D
+var player: Player3D
+var camera: Camera3D
+var dummies: Array = []
+var _font: Font
+var _hud: CanvasLayer
+var _room_label: Label
+var _combo_label: Label
+var _toast_label: Label
+var _hint_label: Label
+var _move_name_label: Label
+var _hp_fg: ColorRect
+var _hp_bg: ColorRect
+var _hurt_flash: ColorRect
+var _hurt_flash_t := 0.0
+var _tutorial: Tutorial
+var _gate: MeshInstance3D
+var _gate_mat: StandardMaterial3D
+
+var _combo := 0
+var _combo_t := 0.0
+var _best_combo := 0
+var _hits := 0
+var _max_dmg := 0.0
+
+var room_index := 1
+var wave_index := 0
+var waves: Array = []
+var _alive := 0
+var _door_open := false
+var _pending_upgrade := false
+var _upgrade_cards: Array = []
+var _upgrade_layer: CanvasLayer
+var _boss_mode := false
+var _victory_shown := false
+var _sandbox := false
+var _timer := 0.0
+var _toast_t := 0.0
+var _cam_shake := Vector3.ZERO
+
+# 测试
+var _demo := false
+var _shot := false
+var _shot_done := false
+var _demo_t := 0.0
+var _demo_press_t := 0.0
+var _demo_attack_cd := 0.0
+var _demo_n := 0
+var _demo_heavy_idx := 0
+var _demo_aim_action := ""
+var _demo_aim_release_t := 0.0
+var _demo_heavy_t := 0.0
+var _dmg_log: Array = []
+var _dir_pressed := {}
+
+func _ready() -> void:
+	_font = _load_font()
+	arena = Arena3D.new()
+	add_child(arena)
+
+	camera = Camera3D.new()
+	camera.fov = 58.0
+	camera.position = Vector3(0, 9.0, 9.5)
+	add_child(camera)
+	camera.make_current()
+
+	player = Player3D.new()
+	player.cam = camera
+	player.position = Vector3(-9.5, 0, 0)
+	add_child(player)
+
+	_build_gate()
+	_build_hud()
+	_tutorial = Tutorial.new()
+	_tutorial.player = player
+	add_child(_tutorial)
+
+	Events.hit_landed.connect(_on_hit_landed)
+	Events.player_hp_changed.connect(_on_player_hp_changed)
+	Events.player_damaged.connect(_on_player_damaged)
+	Events.enemy_broken.connect(_on_enemy_broken)
+	Events.parry_success.connect(_on_parry_success)
+	Events.execute_landed.connect(_on_execute_landed)
+	Events.enemy_died.connect(_on_enemy_died)
+	Events.player_charge_slash.connect(func(_p): _tutorial.notify("charge_slash"))
+	Events.player_shoot.connect(func(): _tutorial.notify("shoot"))
+	Events.boss_phase.connect(func(p): _toast("镜渊 · 第 %d 阶段" % p, 2.0))
+	Events.victory.connect(_on_victory)
+	_on_player_hp_changed(player.hp, player.max_hp)
+
+	var args := OS.get_cmdline_user_args()
+	_demo = "--demo" in args
+	_shot = "--shot" in args
+	if "--test-heavies" in args:
+		_setup_sandbox()
+		_run_heavy_tests()
+		return
+	if "--test-slash" in args:
+		_setup_sandbox()
+		_run_slash_tests()
+		return
+	if "--test-parry" in args:
+		_setup_sandbox()
+		_run_parry_tests()
+		return
+	if "--test-execute" in args:
+		_setup_sandbox()
+		_run_execute_tests()
+		return
+	if "--test-boss" in args:
+		_start_room(BOSS_ROOM)
+		_run_boss_test()
+		return
+	if "--test-room" in args:
+		_start_room(1)
+		_run_room_test()
+		return
+	if _demo:
+		_setup_sandbox()
+		player.position = Vector3(-1.2, 0, 0)
+		dummies[0].position = Vector3(0.6, 0, 0)
+		dummies[0]._spawn_pos = dummies[0].position
+		return
+
+	_start_room(1)
+
+func _load_font() -> Font:
+	if FileAccess.file_exists(FONT_PATH):
+		var f := FontFile.new()
+		f.load_dynamic_font(FONT_PATH)
+		return f
+	return ThemeDB.fallback_font
+
+func _build_gate() -> void:
+	_gate = MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(0.35, 2.6, 3.6)
+	_gate.mesh = bm
+	_gate_mat = StandardMaterial3D.new()
+	_gate_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_gate_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_gate_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	_gate_mat.albedo_color = Color(0.5, 0.95, 1.0, 0.0)
+	_gate.material_override = _gate_mat
+	_gate.position = Vector3(HALF_X - 0.25, 1.3, 0.0)
+	add_child(_gate)
+
+func _build_hud() -> void:
+	_hud = CanvasLayer.new()
+	_hud.layer = 3
+	add_child(_hud)
+	var root := Control.new()
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud.add_child(root)
+
+	_room_label = _mk(root, Vector2(16, 10), 13, Color(0.95, 0.95, 1.0))
+	_mk(root, Vector2(16, 28), 11, Color(0.72, 0.95, 1.0)).text = "刃影残响 3D · M1"
+	_combo_label = _mk(root, Vector2(16, 74), 15, Color(1.0, 0.86, 0.35))
+	_toast_label = _mk(root, Vector2(330, 96), 15, Color(1.0, 0.9, 0.45))
+	_hint_label = _mk(root, Vector2(16, 508), 10, Color(1, 1, 1, 0.55))
+	_hint_label.text = "WASD移动 / 方向键或鼠标瞄准  J轻击  K蓄力重击(↑上挑 ↓下劈 ←→突刺 原地回旋斩)  L弹幕  M弹反  E处决  空格轻点冲刺/按住=蓄力斩  Tab帮助"
+
+	_hurt_flash = ColorRect.new()
+	_hurt_flash.color = Color(1.0, 0.15, 0.2, 0.0)
+	_hurt_flash.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_hurt_flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(_hurt_flash)
+
+	_hp_bg = ColorRect.new()
+	_hp_bg.position = Vector2(16, 48)
+	_hp_bg.size = Vector2(150, 10)
+	_hp_bg.color = Color(0, 0, 0, 0.6)
+	root.add_child(_hp_bg)
+	_hp_fg = ColorRect.new()
+	_hp_fg.position = Vector2(18, 50)
+	_hp_fg.size = Vector2(146, 6)
+	_hp_fg.color = Color("#5fd0ff")
+	root.add_child(_hp_fg)
+
+	_move_name_label = _mk(root, Vector2(0, 0), 12, Color(1, 0.88, 0.45))
+
+func _mk(parent: Control, pos: Vector2, size: int, color: Color) -> Label:
+	var l := Label.new()
+	l.position = pos
+	l.add_theme_font_override("font", _font)
+	l.add_theme_font_size_override("font_size", size)
+	l.add_theme_color_override("font_color", color)
+	l.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.8))
+	l.add_theme_constant_override("outline_size", 3)
+	parent.add_child(l)
+	return l
+
+# ==================== 关卡 ====================
+
+func _start_room(n: int) -> void:
+	room_index = n
+	_clear_room()
+	_door_open = false
+	_pending_upgrade = false
+	wave_index = 0
+	_boss_mode = false
+	player.global_position = Vector3(-9.5, 0, 0)
+	player.velocity = Vector3.ZERO
+	if n == BOSS_ROOM:
+		_boss_mode = true
+		waves = []
+		_toast("第 5 层 · Boss 镜渊", 3.0)
+		Audio.play("tele", 0.0, 0.0)
+		arena.build_pillars(99)   # 空场
+		arena.clear_pillars()
+		var b := Boss3D.new()
+		b.position = Vector3(6.0, 0, 0)
+		add_child(b)
+		_alive = 1
+		_update_room_label()
+		return
+	arena.build_pillars(n - 1)
+	waves = _build_waves(n)
+	_toast("第 %d 层" % n)
+	_spawn_wave(0)
+
+func _clear_room() -> void:
+	for e in get_tree().get_nodes_in_group("enemy"):
+		e.queue_free()
+	for b in get_tree().get_nodes_in_group("bullet"):
+		b.queue_free()
+	_alive = 0
+
+func _build_waves(n: int) -> Array:
+	var pool: Array = ["rusher", "rusher", "shooter"]
+	if n >= 2:
+		pool = ["rusher", "shield", "shooter"]
+	if n >= 4:
+		pool = ["rusher", "rusher", "shield", "shooter", "shooter"]
+	var wave_count: int = 2 if n < 3 else 3
+	var res: Array = []
+	for w in wave_count:
+		var count: int = 2 + w + mini(n, 3)
+		count = mini(count, 5)
+		var wave: Array = []
+		for i in count:
+			wave.append(pool[(i + w * 2 + n) % pool.size()])
+		res.append(wave)
+	return res
+
+func _spawn_wave(i: int) -> void:
+	wave_index = i
+	if i >= waves.size():
+		_on_room_cleared()
+		return
+	var kinds: Array = waves[i]
+	var pts := SPAWN_POINTS.duplicate()
+	pts.shuffle()
+	var used := 0
+	for k in kinds:
+		var e: EnemyBase3D = _make_enemy(k)
+		if e == null:
+			continue
+		var p: Vector3 = pts[used % pts.size()]
+		e.position = p + Vector3(randf_range(-0.8, 0.8), 0, randf_range(-0.8, 0.8))
+		e.max_hp = e.max_hp * (1.0 + 0.12 * float(room_index - 1))
+		add_child(e)
+		_alive += 1
+		used += 1
+	Events.wave_changed.emit(i + 1, waves.size())
+	_update_room_label()
+
+func _make_enemy(kind: String) -> EnemyBase3D:
+	match kind:
+		"rusher": return Rusher3D.new()
+		"shield": return Shield3D.new()
+		"shooter": return Shooter3D.new()
+		"dummy": return Dummy3D.new()
+	return null
+
+func _update_room_label() -> void:
+	if _room_label == null:
+		return
+	if _door_open:
+		_room_label.text = "第 %d 层 · 已清场 → 走向右侧光门强化" % room_index
+	else:
+		_room_label.text = "第 %d 层 · 第 %d/%d 波 · 剩余敌人 %d" % [room_index, wave_index + 1, waves.size(), _alive]
+
+func _on_enemy_died(_pos: Vector3) -> void:
+	if _sandbox:
+		return
+	_alive = maxi(0, _alive - 1)
+	_update_room_label()
+	if _boss_mode:
+		return
+	if _alive <= 0 and not _door_open and not _pending_upgrade:
+		await get_tree().create_timer(0.7, true, false, true).timeout
+		if _alive > 0 or _door_open:
+			return
+		if wave_index + 1 < waves.size():
+			_spawn_wave(wave_index + 1)
+		else:
+			_on_room_cleared()
+
+func _on_room_cleared() -> void:
+	_door_open = true
+	_update_room_label()
+	_toast("清场！走向右侧光门选择强化")
+	Audio.play("clear", 0.0, -3.0)
+	if _tutorial != null:
+		_tutorial.notify("clear")
+
+func _toast(text: String, dur: float = 2.0) -> void:
+	_toast_label.text = text
+	_toast_t = dur
+
+# ---------- 三选一强化 ----------
+
+const UPGRADES := [
+	{"id": "sharp", "name": "锋利之刃", "desc": "所有伤害 +25%"},
+	{"id": "press", "name": "压制打击", "desc": "削韧 +60%，硬直 +0.15s"},
+	{"id": "mirror", "name": "镜反", "desc": "弹反窗口 +50%，弹反回血 8"},
+	{"id": "swift", "name": "疾影", "desc": "冲刺无敌帧 +40%"},
+	{"id": "barrage", "name": "弹幕扩张", "desc": "弹幕 +2 发，伤害 +2"},
+	{"id": "exec", "name": "处决大师", "desc": "处决伤害 +50%，处决回血 +10"},
+]
+
+func _show_upgrades() -> void:
+	_pending_upgrade = true
+	var picks: Array = UPGRADES.duplicate()
+	picks.shuffle()
+	_upgrade_cards = picks.slice(0, 3)
+	_upgrade_layer = CanvasLayer.new()
+	_upgrade_layer.layer = 10
+	add_child(_upgrade_layer)
+	var root := Control.new()
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_upgrade_layer.add_child(root)
+	var dim := ColorRect.new()
+	dim.color = Color(0, 0, 0, 0.62)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.add_child(dim)
+	var title := _mk(root, Vector2(300, 120), 18, Color(1, 0.92, 0.5))
+	title.text = "选择一项残响强化（按 1 / 2 / 3）"
+	for i in _upgrade_cards.size():
+		var c: Dictionary = _upgrade_cards[i]
+		var x := 70.0 + float(i) * 290.0
+		var bg := ColorRect.new()
+		bg.position = Vector2(x, 180)
+		bg.size = Vector2(260, 130)
+		bg.color = Color(0.09, 0.1, 0.16, 0.95)
+		root.add_child(bg)
+		var border := ColorRect.new()
+		border.position = Vector2(x, 180)
+		border.size = Vector2(260, 3)
+		border.color = Color(0.55, 0.9, 1.0, 0.9)
+		root.add_child(border)
+		_mk(root, Vector2(x + 16, 196), 14, Color(1, 0.9, 0.5)).text = "[%d] %s" % [i + 1, c.name]
+		var d := _mk(root, Vector2(x + 16, 230), 12, Color(0.85, 0.9, 1.0))
+		d.text = c.desc
+		d.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		d.custom_minimum_size = Vector2(230, 0)
+		d.size = Vector2(230, 70)
+
+func _apply_upgrade(id: String) -> void:
+	match id:
+		"sharp": player.dmg_mult += 0.25
+		"press":
+			player.posture_mult += 0.6
+			player.stagger_bonus += 0.15
+		"mirror":
+			player.parry_bonus += Player3D.PARRY_WINDOW * 0.5
+			player.heal_on_parry += 8.0
+		"swift": player.dash_iframe_mult += 0.4
+		"barrage":
+			player.bullet_bonus += 2
+			player.bullet_dmg_bonus += 2.0
+		"exec":
+			player.execute_mult += 0.5
+			player.execute_heal += 10.0
+
+func _choose_upgrade(idx: int) -> void:
+	if idx < 0 or idx >= _upgrade_cards.size():
+		return
+	var c: Dictionary = _upgrade_cards[idx]
+	_apply_upgrade(c.id)
+	Events.upgrade_chosen.emit(c.id)
+	if _tutorial != null:
+		_tutorial.notify("upgrade")
+	_toast("获得强化：%s" % c.name, 2.0)
+	if _upgrade_layer != null:
+		_upgrade_layer.queue_free()
+		_upgrade_layer = null
+	_pending_upgrade = false
+	_start_room(room_index + 1)
+
+# ==================== 帧更新 ====================
+
+func _process(delta: float) -> void:
+	_timer += delta
+	_update_camera(delta)
+	if _toast_t > 0.0:
+		_toast_t -= delta
+		if _toast_t <= 0.0:
+			_toast_label.text = ""
+	if _combo > 0:
+		_combo_t -= delta
+		if _combo_t <= 0.0:
+			_combo = 0
+			Events.combo_changed.emit(0)
+			_combo_label.text = ""
+	_hurt_flash_t = maxf(0.0, _hurt_flash_t - delta)
+	_hurt_flash.color.a = 0.32 * clampf(_hurt_flash_t / 0.35, 0.0, 1.0)
+	# 光门
+	_gate_mat.albedo_color = Color(0.5, 0.95, 1.0, (0.35 + 0.2 * sin(_timer * 5.0)) if _door_open else 0.0)
+	if _door_open and _tutorial != null and _tutorial.active and _tutorial.steps.size() > _tutorial.index and _tutorial.steps[_tutorial.index].check == "upgrade":
+		pass
+	if _door_open and not _pending_upgrade:
+		var px: float = player.global_position.x
+		var pz: float = player.global_position.z
+		if DOOR_ZONE.has_point(Vector2(px, pz)):
+			_show_upgrades()
+	if _pending_upgrade:
+		if Input.is_key_pressed(KEY_1):
+			_choose_upgrade(0)
+		elif Input.is_key_pressed(KEY_2):
+			_choose_upgrade(1)
+		elif Input.is_key_pressed(KEY_3):
+			_choose_upgrade(2)
+	# 蓄力招式名（屏幕中下）
+	if _move_name_label != null:
+		var txt := player.charge_label()
+		_move_name_label.text = txt
+		_move_name_label.position = Vector2(430, 430)
+	if _shot and not _shot_done and _timer > 4.0:
+		_shot_done = true
+		var img := get_viewport().get_texture().get_image()
+		img.save_png("/home/yichen/gamedev/design/3d-shot.png")
+		print("[shot] 3D 截图已保存")
+		get_tree().quit()
+	if _victory_shown and Input.is_key_pressed(KEY_R):
+		get_tree().paused = false
+		get_tree().reload_current_scene()
+	if _demo:
+		_demo_step(delta)
+
+func _update_camera(delta: float) -> void:
+	var target: Vector3 = player.global_position
+	var want := Vector3(target.x * 0.55, 8.6, target.z * 0.5 + 9.4)
+	camera.position = camera.position.lerp(want, clampf(delta * 6.0, 0.0, 1.0))
+	# 震屏
+	var sh := Juice.shake_offset()
+	_cam_shake = Vector3(sh.x * 0.03, sh.y * 0.03, 0.0)
+	camera.position += _cam_shake
+	camera.fov = 58.0 - Juice.get_zoom_punch() * 90.0
+	var look := target + Vector3(0, 0.9, 0)
+	camera.look_at(look + _cam_shake * 0.4, Vector3.UP)
+
+# ==================== 事件 ====================
+
+func _on_hit_landed(pos: Vector3, amount: float, heavy: bool, dir: Vector3) -> void:
+	_hits += 1
+	_max_dmg = maxf(_max_dmg, amount)
+	_dmg_log.append(round(amount))
+	_combo += 1
+	_combo_t = COMBO_TIMEOUT
+	_best_combo = maxi(_best_combo, _combo)
+	Fx.damage_number(pos, amount, heavy)
+	Fx.spark(pos, dir, heavy)
+	if _combo >= 2:
+		_combo_label.text = "连击 x%d" % _combo
+	if _tutorial != null:
+		_tutorial.notify("heavy" if heavy else "hit")
+	Events.combo_changed.emit(_combo)
+
+func _on_player_hp_changed(hp: float, max_hp: float) -> void:
+	if _hp_fg != null:
+		_hp_fg.size.x = 146.0 * clampf(hp / max_hp, 0.0, 1.0)
+
+func _on_player_damaged(_a: float) -> void:
+	_hurt_flash_t = 0.35
+
+func _on_enemy_broken(_e: Node) -> void:
+	_toast("失衡！靠近按 E 处决", 1.4)
+	if _tutorial != null:
+		_tutorial.notify("broken")
+
+func _on_parry_success() -> void:
+	_toast("弹反！", 1.0)
+	if _tutorial != null:
+		_tutorial.notify("parry")
+
+func _on_execute_landed(_p: Vector3) -> void:
+	_toast("处决！", 1.2)
+	if _tutorial != null:
+		_tutorial.notify("execute")
+
+func _on_victory() -> void:
+	if _victory_shown:
+		return
+	_victory_shown = true
+	_door_open = false
+	var layer := CanvasLayer.new()
+	layer.layer = 30
+	add_child(layer)
+	var root := Control.new()
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	layer.add_child(root)
+	var dim := ColorRect.new()
+	dim.color = Color(0.02, 0.02, 0.05, 0.8)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.add_child(dim)
+	_mk(root, Vector2(360, 150), 30, Color(1, 0.93, 0.55)).text = "通 关 ！"
+	_mk(root, Vector2(300, 216), 14, Color(0.85, 0.95, 1.0)).text = "镜渊已被斩落 · 3D 版通关"
+	_mk(root, Vector2(250, 254), 13, Color(0.9, 0.94, 1.0)).text = "层数 %d   最高连击 %d   总命中 %d   单次最高伤害 %.0f" % [room_index, _best_combo, _hits, _max_dmg]
+	_mk(root, Vector2(370, 320), 14, Color(1, 0.9, 0.6)).text = "按 R 重新开始"
+
+# ==================== 沙盒 / 测试 ====================
+
+func _setup_sandbox() -> void:
+	_sandbox = true
+	for p in [Vector3(2.0, 0, -2.0), Vector3(3.0, 0, 2.0)]:
+		var d := Dummy3D.new()
+		d.position = p
+		add_child(d)
+		dummies.append(d)
+
+func _reset_dummy(d, pos: Vector3, hp_val: float = 500.0) -> void:
+	d.hp = hp_val
+	d.max_hp = hp_val
+	d.posture = 0.0
+	d.broken_t = 0.0
+	d.stagger_t = 0.0
+	d.knock = Vector3.ZERO
+	d.position = pos
+	d.hurtbox.set_deferred("monitorable", true)
+
+func _run_heavy_tests() -> void:
+	player.position = Vector3(-2.0, 0, 0)
+	await get_tree().process_frame
+	var d = dummies[0]
+	var cases := [
+		{"name": "回旋斩(无方向)", "aim": "", "off": Vector3.ZERO},
+		{"name": "上挑(↑)", "aim": "aim_up", "off": Vector3(0, 0, -1.0)},
+		{"name": "下劈(↓)", "aim": "aim_down", "off": Vector3(0, 0, 1.0)},
+		{"name": "突刺(→)", "aim": "aim_right", "off": Vector3(2.2, 0, 0)},
+	]
+	for c in cases:
+		player.position = Vector3(-2.0, 0, 0)
+		player.velocity = Vector3.ZERO
+		var off: Vector3 = c.off
+		if off == Vector3.ZERO:
+			off = Vector3(0.7, 0, 0)     # 回旋斩：木头放在旁边，别和玩家重叠
+		_reset_dummy(d, player.position + off)
+		player.facing = Vector3.RIGHT
+		player._dash_cd = 0.0
+		if c.aim != "":
+			Input.action_press(c.aim)
+		Input.action_press("heavy")
+		await get_tree().create_timer(0.5, true, false, true).timeout
+		var before: float = d.hp
+		Input.action_release("heavy")
+		await get_tree().create_timer(0.35, true, false, true).timeout
+		print("[heavy-test] %-16s 伤害=%.0f" % [c.name, before - d.hp])
+		if c.aim != "":
+			Input.action_release(c.aim)
+		await get_tree().create_timer(0.5, true, false, true).timeout
+	print("[heavy-test] 完成")
+	get_tree().quit()
+
+func _run_slash_tests() -> void:
+	var d = dummies[0]
+	await get_tree().process_frame
+	_reset_dummy(d, Vector3(1.6, 0, 0))
+	player.position = Vector3(-2.0, 0, 0)
+	player.velocity = Vector3.ZERO
+	player.facing = Vector3.RIGHT
+	player._dash_cd = 0.0
+	await get_tree().create_timer(0.2, true, false, true).timeout
+	var before: float = d.hp
+	Input.action_press("dash")
+	await get_tree().create_timer(0.65, true, false, true).timeout
+	Input.action_release("dash")
+	await get_tree().create_timer(0.6, true, false, true).timeout
+	print("[slash-test] 冲刺蓄力斩 伤害=%.0f 位移=%.1f" % [before - d.hp, player.global_position.x + 2.0])
+	get_tree().quit()
+
+func _run_parry_tests() -> void:
+	await get_tree().process_frame
+	for e in get_tree().get_nodes_in_group("enemy"):
+		e.queue_free()
+	var sh := Shooter3D.new()
+	sh.position = Vector3(4.0, 0, 0)
+	sh.fire_interval = 0.9
+	add_child(sh)
+	player.position = Vector3(0, 0, 0)
+	player.hp = 100.0
+	await get_tree().create_timer(0.1, true, false, true).timeout
+	var sh_before: float = sh.hp
+	var hp_before: float = player.hp
+	var waited := 0.0
+	var pressed := false
+	while waited < 6.0:
+		waited += 0.02
+		await get_tree().create_timer(0.02, true, false, true).timeout
+		var near := false
+		for b in get_tree().get_nodes_in_group("bullet"):
+			if b.from_player == false and Vector2(b.global_position.x - player.global_position.x, b.global_position.z - player.global_position.z).length() < 1.1:
+				near = true
+		if near:
+			Input.action_press("parry")
+			await get_tree().create_timer(0.04, true, false, true).timeout
+			Input.action_release("parry")
+			pressed = true
+			break
+	print("[parry-test] 按下弹反=%s" % str(pressed))
+	await get_tree().create_timer(1.6, true, false, true).timeout
+	print("[parry-test] 弹反后: 玩家掉血=%.0f 射手掉血=%.0f" % [hp_before - player.hp, sh_before - sh.hp])
+	get_tree().quit()
+
+func _run_execute_tests() -> void:
+	await get_tree().process_frame
+	var d = dummies[0]
+	_reset_dummy(d, Vector3(1.0, 0, 0))
+	d.max_posture = 60.0
+	player.position = Vector3(-0.8, 0, 0)
+	player.facing = Vector3.RIGHT
+	player.velocity = Vector3.ZERO
+	await get_tree().create_timer(0.2, true, false, true).timeout
+	var t := 0.0
+	while not d.is_executable() and t < 8.0:
+		t += 0.18
+		player.position = d.position - Vector3(0.85, 0, 0)
+		player.facing = Vector3.RIGHT
+		Input.action_press("attack")
+		await get_tree().create_timer(0.05, true, false, true).timeout
+		Input.action_release("attack")
+		await get_tree().create_timer(0.13, true, false, true).timeout
+	print("[exec-test] 打空韧性用时=%.1fs 失衡=%s" % [t, str(d.is_executable())])
+	# 等玩家收招回到 FREE 再按 E
+	var w := 0.0
+	while player.state != Player3D.State.FREE and w < 1.0:
+		w += 0.02
+		await get_tree().create_timer(0.02, true, false, true).timeout
+	var hp_before: float = d.hp
+	player.position = d.position - Vector3(1.0, 0, 0)
+	player.facing = Vector3.RIGHT
+	Input.action_press("execute")
+	await get_tree().create_timer(0.05, true, false, true).timeout
+	Input.action_release("execute")
+	await get_tree().create_timer(0.6, true, false, true).timeout
+	print("[exec-test] 处决伤害=%.0f 玩家HP=%.0f" % [hp_before - d.hp, player.hp])
+	get_tree().quit()
+
+func _run_boss_test() -> void:
+	await get_tree().create_timer(0.4, true, false, true).timeout
+	var boss: Boss3D = null
+	for e in get_tree().get_nodes_in_group("enemy"):
+		if e is Boss3D:
+			boss = e
+	print("[boss-test] Boss 出现=%s HP=%.0f" % [str(boss != null), boss.hp if boss else 0.0])
+	var phases: Array = [boss.phase] if boss else []
+	var guard := 0
+	while boss != null and is_instance_valid(boss) and not boss.dead and guard < 60:
+		guard += 1
+		boss._on_hurt({"damage": 110.0, "knockback": 0.0, "hitstop": 0.0, "trauma": 0.0,
+			"dir": Vector3.RIGHT, "heavy": false, "source": null, "posture": 5.0, "stagger": 0.0})
+		await get_tree().create_timer(0.1, true, false, true).timeout
+		if is_instance_valid(boss) and not boss.dead and not phases.has(boss.phase):
+			phases.append(boss.phase)
+	await get_tree().create_timer(0.8, true, false, true).timeout
+	print("[boss-test] 阶段=%s 击杀=%s 胜利=%s" % [str(phases), str(boss == null or boss.dead), str(_victory_shown)])
+	get_tree().quit()
+
+func _run_room_test() -> void:
+	await get_tree().create_timer(0.3, true, false, true).timeout
+	var guard := 0
+	while not _door_open and guard < 40:
+		guard += 1
+		for e in get_tree().get_nodes_in_group("enemy"):
+			if e is EnemyBase3D and not e.dead:
+				e._on_hurt({"damage": 9999.0, "knockback": 0.0, "hitstop": 0.0, "trauma": 0.0,
+					"dir": Vector3.RIGHT, "heavy": false, "source": null, "posture": 0.0, "stagger": 0.0})
+		await get_tree().create_timer(0.25, true, false, true).timeout
+	print("[room-test] 第1层清场: door_open=%s" % str(_door_open))
+	player.global_position = Vector3(11.0, 0, 0)
+	await get_tree().create_timer(0.2, true, false, true).timeout
+	print("[room-test] 进光门: 强化面板=%s 卡片=%d" % [str(_pending_upgrade), _upgrade_cards.size()])
+	_choose_upgrade(0)
+	await get_tree().create_timer(0.3, true, false, true).timeout
+	print("[room-test] 选完: 层数=%d 敌人=%d" % [room_index, get_tree().get_nodes_in_group("enemy").size()])
+	get_tree().quit()
+
+func _demo_step(delta: float) -> void:
+	_demo_t += delta
+	if _demo_aim_release_t > 0.0:
+		_demo_aim_release_t -= delta
+		if _demo_aim_release_t <= 0.0 and _demo_aim_action != "":
+			Input.action_release(_demo_aim_action)
+			_demo_aim_action = ""
+	if _demo_press_t > 0.0:
+		_demo_press_t -= delta
+		if _demo_press_t <= 0.0:
+			Input.action_release("attack")
+	var target = dummies[0]
+	var to_t: Vector3 = target.position - player.position
+	to_t.y = 0.0
+	var d := to_t.length()
+	_press_dir(to_t.normalized(), d > 0.95)
+	if d <= 0.95:
+		_release_dir()
+		if _demo_heavy_t > 0.0:
+			_demo_heavy_t -= delta
+			if _demo_heavy_t <= 0.0:
+				Input.action_release("heavy")
+				if _demo_aim_action != "":
+					_demo_aim_release_t = 0.15
+		else:
+			_demo_attack_cd -= delta
+			if _demo_attack_cd <= 0.0 and _demo_press_t <= 0.0 and _demo_aim_release_t <= 0.0:
+				_demo_attack_cd = 0.22
+				_demo_n += 1
+				if _demo_n % 5 == 0:
+					var kinds := ["", "aim_up", "aim_down", "aim_right"]
+					_demo_aim_action = kinds[_demo_heavy_idx % 4]
+					_demo_heavy_idx += 1
+					if _demo_aim_action != "":
+						Input.action_press(_demo_aim_action)
+					Input.action_press("heavy")
+					_demo_heavy_t = 0.5
+				else:
+					Input.action_press("attack")
+					_demo_press_t = 0.08
+	if _demo_t >= 16.0:
+		print("[demo] 16 秒结束: 命中=%d 最高连击=%d 最高伤害=%.1f FPS=%.0f" % [_hits, _best_combo, _max_dmg, Engine.get_frames_per_second()])
+		print("[demo] 伤害序列: ", _dmg_log)
+		get_tree().quit()
+
+func _press_dir(dir: Vector3, moving: bool) -> void:
+	if not moving:
+		_release_dir()
+		return
+	_set_action("move_left", dir.x < -0.3)
+	_set_action("move_right", dir.x > 0.3)
+	_set_action("move_up", dir.z < -0.3)
+	_set_action("move_down", dir.z > 0.3)
+
+func _set_action(action: String, on: bool) -> void:
+	if on and not _dir_pressed.get(action, false):
+		Input.action_press(action)
+		_dir_pressed[action] = true
+	elif not on and _dir_pressed.get(action, false):
+		Input.action_release(action)
+		_dir_pressed[action] = false
+
+func _release_dir() -> void:
+	for a in ["move_left", "move_right", "move_up", "move_down"]:
+		_set_action(a, false)
