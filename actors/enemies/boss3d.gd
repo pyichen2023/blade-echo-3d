@@ -205,8 +205,8 @@ func _spawn_bullet(dir: Vector3, speed: float, dmg: float, col: Color) -> void:
 		"damage": dmg, "knockback": 24.0, "hitstop": 0.015, "trauma": 0.0,
 		"life": 5.0, "radius": 0.22, "color": col, "from_player": false,
 	})
-	b.global_position = global_position + dir * 1.2
 	get_parent().add_child(b)
+	b.global_position = global_position + dir * 1.2
 
 func on_parried() -> void:
 	_hitbox.deactivate()

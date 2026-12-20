@@ -70,8 +70,8 @@ func _fire_fan() -> void:
 			"damage": bullet_damage, "knockback": 26.0, "hitstop": 0.02, "trauma": 0.05,
 			"life": 3.2, "radius": 0.22, "color": Color(1.0, 0.45, 0.75), "from_player": false,
 		})
-		b.global_position = global_position + dir * 0.5
 		get_parent().add_child(b)
+		b.global_position = global_position + dir * 0.5
 
 func _post_hurt(_info: Dictionary) -> void:
 	if _tele > 0.0:

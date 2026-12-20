@@ -601,8 +601,8 @@ func _fire_bullets(p: float) -> void:
 			"color": Color(0.72, 0.95, 1.0), "from_player": true,
 			"pierce": 1 if p >= 0.75 else 0, "posture": 6.0 * posture_mult, "stagger": 0.06,
 		})
-		b.global_position = global_position + dir * 0.6
 		get_parent().add_child(b)
+		b.global_position = global_position + dir * 0.6
 	Juice.punch_zoom(0.015 + 0.02 * p)
 	Fx.spark(global_position + facing * 0.6 + Vector3(0, HIT_HEIGHT, 0), facing, p >= 0.75)
 	Events.player_shoot.emit()
