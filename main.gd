@@ -476,7 +476,7 @@ func _process(delta: float) -> void:
 	if _shot and not _shot_done and _timer > 4.0:
 		_shot_done = true
 		var img := get_viewport().get_texture().get_image()
-		img.save_png("/home/yichen/gamedev/design/3d-shot.png")
+		img.save_png(ProjectSettings.globalize_path("res://").path_join("shot.png"))
 		print("[shot] 3D 截图已保存")
 		get_tree().quit()
 	if _victory_shown and Input.is_key_pressed(KEY_R):
