@@ -56,8 +56,8 @@ func _ready() -> void:
 		ev.axis_value = a[2]
 		InputMap.action_add_event(a[0], ev)
 	var mb := InputEventMouseButton.new()
-	mb.button_index = MOUSE_BUTTON_RIGHT
-	InputMap.action_add_event("shoot", mb)
+	mb.button_index = MOUSE_BUTTON_LEFT
+	InputMap.action_add_event("attack", mb)
 	for action in BUTTONS:
 		var ev := InputEventJoypadButton.new()
 		ev.button_index = BUTTONS[action]

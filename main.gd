@@ -51,6 +51,14 @@ var _sandbox := false
 var _timer := 0.0
 var _toast_t := 0.0
 var _cam_shake := Vector3.ZERO
+# 相机（黑神话式越肩跟随 + 鼠标拖动转视角）
+var cam_yaw := 0.0
+var cam_pitch := -0.34
+var cam_dist := 6.4
+var _cam_fixed := false
+var _cam_pos := Vector3(-9.5, 4.0, 8.0)
+var _v_was_down := false
+const CAM_SENS := 0.0038
 
 # 测试
 var _demo := false
@@ -138,6 +146,16 @@ func _ready() -> void:
 
 	_start_room(1)
 
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT):
+		cam_yaw -= event.relative.x * CAM_SENS
+		cam_pitch = clampf(cam_pitch - event.relative.y * CAM_SENS * 0.8, -0.85, 0.25)
+	elif event is InputEventMouseButton and event.pressed:
+		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
+			cam_dist = clampf(cam_dist - 0.5, 3.6, 10.0)
+		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			cam_dist = clampf(cam_dist + 0.5, 3.6, 10.0)
+
 func _load_font() -> Font:
 	if FileAccess.file_exists(FONT_PATH):
 		var f := FontFile.new()
@@ -173,7 +191,7 @@ func _build_hud() -> void:
 	_combo_label = _mk(root, Vector2(16, 74), 15, Color(1.0, 0.86, 0.35))
 	_toast_label = _mk(root, Vector2(330, 96), 15, Color(1.0, 0.9, 0.45))
 	_hint_label = _mk(root, Vector2(16, 508), 10, Color(1, 1, 1, 0.55))
-	_hint_label.text = "WASD移动 / 方向键或鼠标瞄准  J轻击  K蓄力重击(↑上挑 ↓下劈 ←→突刺 原地回旋斩)  L弹幕  M弹反  E处决  空格轻点冲刺/按住=蓄力斩  Tab帮助"
+	_hint_label.text = "WASD移动  按住鼠标右键拖动=转视角  滚轮缩放  V=固定镜头  J/左键轻击  K重击(↑上挑 ↓下劈 ←→突刺 原地回旋斩)  L弹幕  M弹反  E处决  空格冲刺/蓄力斩  Tab帮助"
 
 	_hurt_flash = ColorRect.new()
 	_hurt_flash.color = Color(1.0, 0.15, 0.2, 0.0)
@@ -421,6 +439,11 @@ func _process(delta: float) -> void:
 			_combo_label.text = ""
 	_hurt_flash_t = maxf(0.0, _hurt_flash_t - delta)
 	_hurt_flash.color.a = 0.32 * clampf(_hurt_flash_t / 0.35, 0.0, 1.0)
+	# V 切换镜头模式
+	if Input.is_key_pressed(KEY_V) and not _v_was_down:
+		_cam_fixed = not _cam_fixed
+		_toast("镜头：固定俯视（不晕）" if _cam_fixed else "镜头：越肩跟随（右键拖动转视角）", 2.0)
+	_v_was_down = Input.is_key_pressed(KEY_V)
 	# 光门
 	_gate_mat.albedo_color = Color(0.5, 0.95, 1.0, (0.35 + 0.2 * sin(_timer * 5.0)) if _door_open else 0.0)
 	if _door_open and _tutorial != null and _tutorial.active and _tutorial.steps.size() > _tutorial.index and _tutorial.steps[_tutorial.index].check == "upgrade":
@@ -455,16 +478,27 @@ func _process(delta: float) -> void:
 		_demo_step(delta)
 
 func _update_camera(delta: float) -> void:
-	var target: Vector3 = player.global_position
-	var want := Vector3(target.x * 0.55, 8.6, target.z * 0.5 + 9.4)
-	camera.position = camera.position.lerp(want, clampf(delta * 6.0, 0.0, 1.0))
-	# 震屏
+	player.cam_yaw = cam_yaw
+	# 震屏大幅减弱（防晕）
 	var sh := Juice.shake_offset()
-	_cam_shake = Vector3(sh.x * 0.03, sh.y * 0.03, 0.0)
-	camera.position += _cam_shake
-	camera.fov = 58.0 - Juice.get_zoom_punch() * 90.0
-	var look := target + Vector3(0, 0.9, 0)
-	camera.look_at(look + _cam_shake * 0.4, Vector3.UP)
+	_cam_shake = Vector3(sh.x * 0.008, sh.y * 0.008, 0.0)
+	if _cam_fixed:
+		# 固定俯视镜头（完全不转，最不晕）
+		var want := Vector3(player.global_position.x * 0.35, 11.5, player.global_position.z * 0.35 + 8.2)
+		_cam_pos = _cam_pos.lerp(want, clampf(delta * 3.0, 0.0, 1.0))
+		camera.position = _cam_pos + _cam_shake
+		camera.look_at(Vector3(player.global_position.x, 0.7, player.global_position.z), Vector3.UP)
+		camera.fov = 50.0
+		return
+	# 越肩跟随：镜头绕角色旋转（鼠标右键拖动），无 FOV 变化
+	var target: Vector3 = player.global_position + Vector3(0, 1.25, 0)
+	var cp := cos(cam_pitch)
+	var off := Vector3(sin(cam_yaw) * cp, -sin(cam_pitch), cos(cam_yaw) * cp) * cam_dist
+	var want := target + off
+	_cam_pos = _cam_pos.lerp(want, clampf(delta * 9.0, 0.0, 1.0))
+	camera.position = _cam_pos + _cam_shake
+	camera.look_at(target + _cam_shake * 0.5, Vector3.UP)
+	camera.fov = 62.0
 
 # ==================== 事件 ====================
 

@@ -44,6 +44,10 @@ var facing := Vector3.RIGHT
 var hp := 100.0
 var max_hp := 100.0
 var cam: Camera3D
+var cam_yaw := 0.0          # 由主场景每帧写入
+const TURN_SPEED := 16.0
+const SOFT_AIM_RANGE := 4.2
+const SOFT_AIM_DEG := 75.0
 
 var _state_t := 0.0
 var _combo_idx := 0
@@ -199,7 +203,7 @@ func _physics_process(delta: float) -> void:
 	global_position = Vector3(
 		clampf(global_position.x, ARENA_MIN.x, ARENA_MAX.x), 0.0,
 		clampf(global_position.z, ARENA_MIN.y, ARENA_MAX.y))
-	_update_visuals()
+	_update_visuals(delta)
 
 ## ---------- 输入 ----------
 
@@ -229,32 +233,62 @@ func _consume(action: String) -> bool:
 		return true
 	return false
 
+func _cam_fwd() -> Vector3:
+	return Vector3(-sin(cam_yaw), 0.0, -cos(cam_yaw))
+
+func _cam_right() -> Vector3:
+	return Vector3(cos(cam_yaw), 0.0, -sin(cam_yaw))
+
+## WASD 相对镜头方向移动（黑神话式）
 func _move_dir() -> Vector3:
 	var d := Input.get_vector("move_left", "move_right", "move_up", "move_down")
 	if d.length() < 0.1:
 		return Vector3.ZERO
-	var v := Vector3(d.x, 0.0, d.y)
+	var v := _cam_right() * d.x - _cam_fwd() * d.y
 	return v.normalized()
 
-## 瞄准优先级：方向键 > 鼠标射线 > 移动方向 > 保持
+func _heavy_dir_held() -> bool:
+	return Input.get_vector("aim_left", "aim_right", "aim_up", "aim_down").length() > 0.2
+
+## 瞄准优先级：方向键（相机相对八向，用于选重击方向）> 移动方向 > 保持
 func _aim_dir(move_dir: Vector3) -> Vector3:
 	var aim_pad := Input.get_vector("aim_left", "aim_right", "aim_up", "aim_down")
 	if aim_pad.length() > 0.2:
-		return Vector3(aim_pad.x, 0.0, aim_pad.y).normalized()
-	if _mouse_aim > 0.0 and cam != null:
-		var mp := get_viewport().get_mouse_position()
-		var o := cam.project_ray_origin(mp)
-		var n := cam.project_ray_normal(mp)
-		if absf(n.y) > 0.001:
-			var t := (HIT_HEIGHT - o.y) / n.y
-			if t > 0.0:
-				var hit := o + n * t
-				var to := Vector3(hit.x - global_position.x, 0.0, hit.z - global_position.z)
-				if to.length() > 0.25:
-					return to.normalized()
+		return (_cam_right() * aim_pad.x - _cam_fwd() * aim_pad.y).normalized()
 	if move_dir != Vector3.ZERO:
 		return move_dir
 	return facing
+
+## 软锁定：朝前方锥形范围内最近的敌人（攻击时自动转向，不用瞄）
+func _soft_target(range_max: float = SOFT_AIM_RANGE) -> EnemyBase3D:
+	if _heavy_dir_held():
+		return null
+	var best: EnemyBase3D = null
+	var best_score := 1e9
+	var cos_limit := cos(deg_to_rad(SOFT_AIM_DEG))
+	for e in get_tree().get_nodes_in_group("enemy"):
+		if e is EnemyBase3D and not e.dead:
+			var to: Vector3 = e.global_position - global_position
+			to.y = 0.0
+			var dist := to.length()
+			if dist > range_max or dist < 0.01:
+				continue
+			var dot := facing.dot(to / dist)
+			if dot < cos_limit:
+				continue
+			var score := dist * (1.6 - dot)
+			if score < best_score:
+				best_score = score
+				best = e
+	return best
+
+func _snap_to_target(range_max: float = SOFT_AIM_RANGE) -> void:
+	var t := _soft_target(range_max)
+	if t != null:
+		var to: Vector3 = t.global_position - global_position
+		to.y = 0.0
+		if to.length() > 0.01:
+			facing = to.normalized()
 
 func is_mouse_aiming() -> bool:
 	return _mouse_aim > 0.0
@@ -392,6 +426,7 @@ func _update_dash_slash(delta: float) -> void:
 ## ---------- 轻击连段 ----------
 
 func _start_attack(idx: int) -> void:
+	_snap_to_target()
 	_combo_idx = idx
 	_cfg = ATTACKS[idx]
 	_is_heavy = false
@@ -566,6 +601,7 @@ func _heavy_cfg(kind: int, p: float) -> Dictionary:
 
 func _start_heavy_release() -> void:
 	var p := _charged
+	_snap_to_target(5.0)
 	_heavy_kind = _resolve_heavy_kind()
 	if "--dbg" in OS.get_cmdline_user_args():
 		print("[dbg] release kind=%s p=%.2f facing=%s state=%d" % [heavy_kind_name(_heavy_kind), p, str(facing), state])
@@ -580,6 +616,7 @@ func _start_heavy_release() -> void:
 ## ---------- 弹幕 ----------
 
 func _fire_bullets(p: float) -> void:
+	_snap_to_target(6.0)
 	Audio.play("shoot", 0.15)
 	_shoot_cd = SHOOT_COOLDOWN
 	var count := 1
@@ -749,10 +786,11 @@ func charge_label() -> String:
 
 ## ---------- 视觉 ----------
 
-func _update_visuals() -> void:
-	# 朝向
+func _update_visuals(delta: float = 0.016) -> void:
+	# 朝向平滑旋转（减少镜头/角色跳动造成的眩晕）
 	if facing.length() > 0.01:
-		rotation.y = atan2(facing.x, facing.z)
+		var want := atan2(facing.x, facing.z)
+		rotation.y = lerp_angle(rotation.y, want, clampf(delta * TURN_SPEED, 0.0, 1.0))
 	# 状态着色
 	var c := Color("#79e6ff")
 	if _iframe_t > 0.0:
