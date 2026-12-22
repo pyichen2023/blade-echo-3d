@@ -26,6 +26,10 @@ func _init() -> void:
 	body_radius = 0.42
 	body_height = 1.0
 	body_color = Color("#ff6b6b")
+	role = Role.FLANKER          # 高威胁：绕到玩家背后出手
+
+func model_file() -> String:
+	return "chr_rusher.glb"
 
 func _add_extra_visual() -> void:
 	_blade = MeshInstance3D.new()
@@ -40,6 +44,20 @@ func _add_extra_visual() -> void:
 	_blade.material_override = m
 	_blade.position = Vector3(0.35, 0.7, 0.75)
 	_body.add_child(_blade)
+
+func want_anim() -> Array:
+	match ai:
+		AiState.CHASE:
+			if Vector3(velocity.x, 0.0, velocity.z).length() > 0.4:
+				return ["run", 1.0]
+			return super.want_anim()
+		AiState.WINDUP:
+			return ["windup", 0.5 / maxf(0.1, windup_time), _ai_t <= 0.05]
+		AiState.LUNGE:
+			return ["lunge", 0.20 / maxf(0.05, lunge_time), _ai_t <= 0.04]
+		AiState.RECOVER:
+			return ["recover", 0.55 / maxf(0.1, recover_time), _ai_t <= 0.04]
+	return super.want_anim()
 
 func _setup_ai() -> void:
 	hitbox = Hitbox3D.new()
@@ -57,12 +75,16 @@ func _ai(delta: float) -> void:
 		_dir = to_p.normalized()
 	if _dir.length() > 0.01:
 		rotation.y = atan2(_dir.x, _dir.z)
+	var dist := to_p.length()
 	match ai:
 		AiState.CHASE:
-			velocity = _dir * move_speed
-			if to_p.length() < attack_range:
+			# 编队移动：绕后单位先绕到玩家背后，再找机会出手
+			velocity = _squad_move(p, to_p, dist) * move_speed
+			if _wants_attack(p, to_p, dist, attack_range) and _flank_ok(p, to_p) and _take_token():
 				ai = AiState.WINDUP
 				_ai_t = 0.0
+			elif _token and not _wants_attack(p, to_p, dist, attack_range):
+				_release_token()
 		AiState.WINDUP:
 			velocity = Vector3.ZERO
 			_ai_t += delta
@@ -87,6 +109,7 @@ func _ai(delta: float) -> void:
 			velocity = Vector3.ZERO
 			_ai_t += delta
 			if _ai_t >= recover_time:
+				_release_token()
 				ai = AiState.CHASE
 				_ai_t = 0.0
 	# 蓄势预警
@@ -98,21 +121,24 @@ func _ai(delta: float) -> void:
 		_mat.emission = Color(1.0, 0.35, 0.3)
 		_mat.emission_energy_multiplier = 1.2
 	elif _mat != null:
-		_mat.emission = body_color * 0.4
-		_mat.emission_energy_multiplier = 0.5
+		_mat.emission = _emission_from
+		_mat.emission_energy_multiplier = _emission_energy_from
 
 func _post_hurt(_info: Dictionary) -> void:
 	if ai == AiState.WINDUP or ai == AiState.LUNGE:
 		hitbox.deactivate()
+		_release_token()
 		ai = AiState.RECOVER
 		_ai_t = 0.0
 
 func on_parried() -> void:
 	hitbox.deactivate()
+	_release_token()
 	ai = AiState.RECOVER
 	_ai_t = 0.0
 	super.on_parried()
 
 func _die() -> void:
 	hitbox.deactivate()
+	_release_token()
 	super._die()

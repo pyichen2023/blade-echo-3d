@@ -29,6 +29,10 @@ func _init() -> void:
 	body_color = Color("#9d7bff")
 	broken_time = 1.8
 	bar_width = 3.0
+	role = Role.ANCHOR
+
+func model_file() -> String:
+	return "chr_boss.glb"
 
 func _add_extra_visual() -> void:
 	_core = MeshInstance3D.new()
@@ -44,6 +48,25 @@ func _add_extra_visual() -> void:
 	_core.material_override = _core_mat
 	_core.position = Vector3(0, 1.1, 0)
 	_body.add_child(_core)
+
+func _bind_model(mats: Dictionary) -> void:
+	super._bind_model(mats)
+	if mats.has("Core") and mats["Core"] is StandardMaterial3D:
+		_core_mat = mats["Core"]
+
+func want_anim() -> Array:
+	match _act:
+		"":
+			return ["idle", 1.0 + 0.18 * float(phase - 1)]     # 阶段越高转得越快
+		"dash_windup":
+			return ["dash_windup", 1.0, true]
+		"dash":
+			return ["dash_slash", 1.0, true]
+		"teleport":
+			return ["teleport", 1.0, true]
+		"ring", "fan", "spiral", "clones":
+			return ["cast", 1.0 / _speed_mult(), true]
+	return super.want_anim()
 
 func _setup_ai() -> void:
 	_hitbox = Hitbox3D.new()

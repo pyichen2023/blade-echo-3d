@@ -6,6 +6,7 @@ signal enemy_died(pos: Vector2)
 signal combo_changed(count: int)
 signal player_hp_changed(hp: float, max_hp: float)
 signal player_damaged(amount: float)
+signal player_stamina_changed(value: float, max_value: float)
 signal player_charge_slash(power: float)
 signal parry_success
 signal execute_landed(pos: Vector2)

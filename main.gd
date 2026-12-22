@@ -23,6 +23,9 @@ var _combo_label: Label
 var _toast_label: Label
 var _hint_label: Label
 var _move_name_label: Label
+var _stamina_bars: Array = []
+var _stamina_warn_t := 0.0
+var _chest: Chest3D
 var _hp_fg: ColorRect
 var _hp_bg: ColorRect
 var _hurt_flash: ColorRect
@@ -101,6 +104,7 @@ func _ready() -> void:
 	Events.hit_landed.connect(_on_hit_landed)
 	Events.player_hp_changed.connect(_on_player_hp_changed)
 	Events.player_damaged.connect(_on_player_damaged)
+	Events.player_stamina_changed.connect(_on_stamina_changed)
 	Events.enemy_broken.connect(_on_enemy_broken)
 	Events.parry_success.connect(_on_parry_success)
 	Events.execute_landed.connect(_on_execute_landed)
@@ -137,6 +141,14 @@ func _ready() -> void:
 	if "--test-room" in args:
 		_start_room(1)
 		_run_room_test()
+		return
+	if "--test-move" in args:
+		_setup_sandbox()
+		_run_move_test()
+		return
+	if "--test-ai" in args:
+		_setup_sandbox()
+		_run_ai_test()
 		return
 	if _demo:
 		_setup_sandbox()
@@ -198,7 +210,7 @@ func _build_hud() -> void:
 	_combo_label = _mk(root, Vector2(16, 74), 15, Color(1.0, 0.86, 0.35))
 	_toast_label = _mk(root, Vector2(330, 96), 15, Color(1.0, 0.9, 0.45))
 	_hint_label = _mk(root, Vector2(16, 508), 10, Color(1, 1, 1, 0.55))
-	_hint_label.text = "WASD移动  滑动鼠标=转视角  滚轮缩放  V=固定镜头  Esc=释放鼠标  左键/J轻击  右键/K重击(↑上挑 ↓下劈 ←→突刺 原地回旋斩)  L弹幕  M弹反  E处决  空格冲刺/蓄力斩  Tab帮助"
+	_hint_label.text = "WASD移动  滑动鼠标=转视角  滚轮缩放  V=固定镜头  Esc=释放鼠标  左键/J轻击  右键/K重击(↑上挑 ↓下劈 ←→突刺 原地回旋斩)  L弹幕  M弹反  E处决  空格冲刺/蓄力斩(耗1格体力)  C/F跳跃  Tab帮助"
 
 	_hurt_flash = ColorRect.new()
 	_hurt_flash.color = Color(1.0, 0.15, 0.2, 0.0)
@@ -216,6 +228,19 @@ func _build_hud() -> void:
 	_hp_fg.size = Vector2(146, 6)
 	_hp_fg.color = Color("#5fd0ff")
 	root.add_child(_hp_fg)
+
+	for i in 3:
+		var bg := ColorRect.new()
+		bg.position = Vector2(16 + i * 52, 62)
+		bg.size = Vector2(48, 7)
+		bg.color = Color(0, 0, 0, 0.6)
+		root.add_child(bg)
+		var fg := ColorRect.new()
+		fg.position = Vector2(17 + i * 52, 63)
+		fg.size = Vector2(46, 5)
+		fg.color = Color("#9cf0c8")
+		root.add_child(fg)
+		_stamina_bars.append(fg)
 
 	_move_name_label = _mk(root, Vector2(0, 0), 12, Color(1, 0.88, 0.45))
 
@@ -255,9 +280,35 @@ func _start_room(n: int) -> void:
 		_update_room_label()
 		return
 	arena.build_pillars(n - 1)
+	_spawn_chest()
 	waves = _build_waves(n)
 	_toast("第 %d 层" % n)
 	_spawn_wave(0)
+
+## 每层一个宝箱（放在 L1 平台右后角；按 E 打开 → 回血 + 一次三选一强化）
+func _spawn_chest() -> void:
+	for c in get_tree().get_nodes_in_group("chest"):
+		c.queue_free()
+	var chest := Chest3D.new()
+	var cx := 5.3
+	var cz := 3.3
+	chest.position = Vector3(cx, ArenaTerrain.height_at(cx, cz), cz)
+	add_child(chest)
+	_chest = chest
+
+func _try_open_chest() -> void:
+	if _chest == null or not is_instance_valid(_chest) or _chest.opened:
+		return
+	var d: Vector3 = _chest.global_position - player.global_position
+	d.y = 0.0
+	if d.length() > 2.0:
+		return
+	if _chest.open():
+		player.hp = minf(player.max_hp, player.hp + 30.0)
+		Events.player_hp_changed.emit(player.hp, player.max_hp)
+		_toast("宝箱：回复 30 HP + 选择一份残响", 2.0)
+		_pending_upgrade = false
+		_show_upgrades()
 
 func _clear_room() -> void:
 	for e in get_tree().get_nodes_in_group("enemy"):
@@ -431,7 +482,12 @@ func _choose_upgrade(idx: int) -> void:
 
 # ==================== 帧更新 ====================
 
+func _chest_input() -> void:
+	if Input.is_action_just_pressed("execute"):
+		_try_open_chest()
+
 func _process(delta: float) -> void:
+	_chest_input()
 	_timer += delta
 	_update_camera(delta)
 	if _toast_t > 0.0:
@@ -501,7 +557,7 @@ func _update_camera(delta: float) -> void:
 		var want := Vector3(player.global_position.x * 0.35, 11.5, player.global_position.z * 0.35 + 8.2)
 		_cam_pos = _cam_pos.lerp(want, clampf(delta * 3.0, 0.0, 1.0))
 		camera.position = _cam_pos + _cam_shake
-		camera.look_at(Vector3(player.global_position.x, 0.7, player.global_position.z), Vector3.UP)
+		camera.look_at(Vector3(player.global_position.x, player.global_position.y + 0.7, player.global_position.z), Vector3.UP)
 		camera.fov = 50.0
 		return
 	# 越肩跟随：镜头绕角色旋转（鼠标右键拖动），无 FOV 变化
@@ -530,6 +586,13 @@ func _on_hit_landed(pos: Vector3, amount: float, heavy: bool, dir: Vector3) -> v
 	if _tutorial != null:
 		_tutorial.notify("heavy" if heavy else "hit")
 	Events.combo_changed.emit(_combo)
+
+func _on_stamina_changed(v: float, m: float) -> void:
+	for i in _stamina_bars.size():
+		var bar: ColorRect = _stamina_bars[i]
+		var fill := clampf(v - float(i), 0.0, 1.0)
+		bar.size.x = maxf(2.0, 46.0 * fill)
+		bar.color = Color("#9cf0c8") if fill > 0.02 else Color("#2c4a44")
 
 func _on_player_hp_changed(hp: float, max_hp: float) -> void:
 	if _hp_fg != null:
@@ -624,6 +687,118 @@ func _run_heavy_tests() -> void:
 			Input.action_release(c.aim)
 		await get_tree().create_timer(0.5, true, false, true).timeout
 	print("[heavy-test] 完成")
+	get_tree().quit()
+
+func _run_ai_test() -> void:
+	for d in dummies:
+		d.queue_free()
+	dummies.clear()
+	player.global_position = Vector3(0, 0, 0)
+	player.facing = Vector3(0, 0, 1)
+	player.hp = 9999.0
+	player.max_hp = 9999.0
+	var r1 := Rusher3D.new(); r1.position = Vector3(-4.5, 0, 0); add_child(r1)
+	var r2 := Rusher3D.new(); r2.position = Vector3(4.5, 0, 0); add_child(r2)
+	var sh := Shield3D.new(); sh.position = Vector3(0, 0, 5.0); add_child(sh)
+	var so := Shooter3D.new(); so.position = Vector3(-5.0, 0, -3.0); add_child(so)
+	await get_tree().physics_frame
+
+	var max_tokens := 0
+	var max_gap := 0.0            # 三者之间最大角度空隙（越小越像围成圈）
+	var gap_samples := 0
+	var rush_back_dot := 9.0      # rusher 相对"玩家背后"的朝向点积（-1 = 正背后）
+	var shooter_min_dist := 99.0
+	var shooter_move_aim := 0.0
+	var t := 0.0
+	while t < 5.0:
+		await get_tree().physics_frame
+		t += 1.0 / 60.0
+		max_tokens = maxi(max_tokens, EnemyBase3D._attack_tokens)
+		var angs: Array = []
+		for e in [r1, r2, sh]:
+			if e.dead:
+				continue
+			var v: Vector3 = e.global_position - player.global_position
+			angs.append(atan2(v.x, v.z))
+		angs.sort()
+		if angs.size() >= 2 and t > 1.5:
+			var gap := 0.0
+			for i in angs.size():
+				var nxt: float = angs[(i + 1) % angs.size()] + (TAU if i == angs.size() - 1 else 0.0)
+				gap = maxf(gap, nxt - angs[i])
+			max_gap += gap
+			gap_samples += 1
+		var back: Vector3 = -player.facing.normalized()
+		for rr in [r1, r2]:
+			if rr.dead:
+				continue
+			var dv: Vector3 = rr.global_position - player.global_position
+			dv.y = 0.0
+			if dv.length() > 0.4:
+				rush_back_dot = minf(rush_back_dot, dv.normalized().dot(back))
+		shooter_min_dist = minf(shooter_min_dist, (so.global_position - player.global_position).length())
+		if so._tele > 0.0:
+			shooter_move_aim = maxf(shooter_move_aim, Vector3(so.velocity.x, 0, so.velocity.z).length())
+	print("[ai-test] 同时出手数峰值=%d（上限 %d）" % [max_tokens, EnemyBase3D.MAX_ATTACKERS])
+	print("[ai-test] 包围：三人最大角度空隙(1.5s 后平均)=%.0f°（180°=挤在同一侧，120°=均匀包围）" % rad_to_deg(max_gap / maxf(1.0, float(gap_samples))))
+	print("[ai-test] 绕后：rusher 与玩家背后方向的最小点积=%.2f（-1=正背后，1=正前方）" % rush_back_dot)
+	print("[ai-test] 射手：最近距离=%.2f m，蓄势中最大移动速度=%.2f（应为 0）" % [shooter_min_dist, shooter_move_aim])
+
+	# ---- 残血躲避 ----
+	r1.hp = r1.max_hp * 0.2
+	r1.ai = Rusher3D.AiState.CHASE
+	r1._release_token()
+	r1.global_position = player.global_position + Vector3(2.5, 0, 0)
+	await get_tree().physics_frame
+	var d0: float = (r1.global_position - player.global_position).length()
+	var attacked := false
+	var t2 := 0.0
+	while t2 < 2.5:
+		await get_tree().physics_frame
+		t2 += 1.0 / 60.0
+		if r1.ai == Rusher3D.AiState.WINDUP or r1.ai == Rusher3D.AiState.LUNGE:
+			attacked = true
+	var d1: float = (r1.global_position - player.global_position).length()
+	print("[ai-test] 残血(20%% HP)：距离 %.2f → %.2f m，期间是否出手=%s（应躲开、不出手）" % [d0, d1, str(attacked)])
+	get_tree().quit()
+
+func _run_move_test() -> void:
+	player.position = Vector3(-2.0, 0, 0)
+	await get_tree().create_timer(0.15, true, false, true).timeout
+	# ---- 跳跃 ----
+	Input.action_press("jump")
+	await get_tree().create_timer(0.05, true, false, true).timeout
+	var y1: float = player.global_position.y
+	await get_tree().create_timer(0.17, true, false, true).timeout
+	var apex: float = player.global_position.y
+	var air: bool = player._airborne
+	Input.action_release("jump")
+	await get_tree().create_timer(1.0, true, false, true).timeout
+	var ground: float = player.global_position.y
+	print("[move-test] 跳跃: 0.05s高度=%.2f 腾空中=%s 最高=%.2fm 落地后=%.2fm" % [y1, str(air), apex, ground])
+	# ---- 矮跳（提前松键）----
+	Input.action_press("jump")
+	await get_tree().create_timer(0.06, true, false, true).timeout
+	Input.action_release("jump")
+	await get_tree().create_timer(0.18, true, false, true).timeout
+	var short_apex: float = player.global_position.y
+	await get_tree().create_timer(1.0, true, false, true).timeout
+	print("[move-test] 矮跳最高=%.2fm（应明显低于高跳）" % short_apex)
+	# ---- 体力：连点 4 次冲刺，最多成功 3 次 ----
+	player.stamina = player.STAMINA_MAX
+	player._stamina_delay = 0.0
+	var ok_count := 0
+	for i in 4:
+		Input.action_press("dash")
+		await get_tree().create_timer(0.06, true, false, true).timeout
+		if player.state == player.State.DASH_CHARGE or player.state == player.State.DASH \
+				or player.state == player.State.DASH_SLASH:
+			ok_count += 1
+		Input.action_release("dash")
+		await get_tree().create_timer(0.34, true, false, true).timeout
+	print("[move-test] 冲刺：尝试 4 次 成功 %d 次（应 3），剩余体力 %.2f" % [ok_count, player.stamina])
+	await get_tree().create_timer(2.6, true, false, true).timeout
+	print("[move-test] 回满后体力=%.2f（上限 %.1f）" % [player.stamina, player.STAMINA_MAX])
 	get_tree().quit()
 
 func _run_slash_tests() -> void:

@@ -1,2 +1,4 @@
 .godot/
 export/
+*.blend1
+/shot.png

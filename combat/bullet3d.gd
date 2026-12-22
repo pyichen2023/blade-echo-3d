@@ -62,8 +62,62 @@ func setup(dir: Vector3, speed: float, cfg: Dictionary) -> void:
 	_mat.emission_energy_multiplier = 1.6
 	_mi.material_override = _mat
 	add_child(_mi)
-	position.y = HIT_HEIGHT
+	position.y = ArenaTerrain.height_at(position.x, position.z) + HIT_HEIGHT
+	if bool(cfg.get("arrow", false)):
+		_mi.visible = false          # 箭矢不用发光球
+		_build_arrow(d)
 	area_entered.connect(_on_area_entered)
+
+## 箭矢外观：木杆 + 发光箭头 + 两片尾羽（+Z 指向前进方向）
+func _build_arrow(dir: Vector3) -> void:
+	var holder := Node3D.new()
+	holder.name = "Arrow"
+	add_child(holder)
+	holder.rotation.y = atan2(dir.x, dir.z)
+	if "--dbg" in OS.get_cmdline_user_args():
+		print("[dbg] 箭矢生成 dir=%s" % str(dir))
+
+	var shaft := MeshInstance3D.new()
+	var sm := BoxMesh.new()
+	sm.size = Vector3(0.045, 0.045, 0.66)
+	shaft.mesh = sm
+	var wood := StandardMaterial3D.new()
+	wood.albedo_color = Color(0.26, 0.18, 0.12)
+	wood.roughness = 0.85
+	shaft.material_override = wood
+	holder.add_child(shaft)
+
+	var head := MeshInstance3D.new()
+	var hm := CylinderMesh.new()
+	hm.top_radius = 0.0
+	hm.bottom_radius = 0.075
+	hm.height = 0.22
+	hm.radial_segments = 6
+	hm.rings = 1
+	head.mesh = hm
+	head.rotation.x = PI * 0.5
+	head.position.z = 0.40
+	var hmat := StandardMaterial3D.new()
+	hmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	hmat.albedo_color = color
+	hmat.emission_enabled = true
+	hmat.emission = color
+	hmat.emission_energy_multiplier = 2.4
+	head.material_override = hmat
+	holder.add_child(head)
+
+	for k in 2:
+		var fin := MeshInstance3D.new()
+		var fm := BoxMesh.new()
+		fm.size = Vector3(0.008, 0.12, 0.22)
+		fin.mesh = fm
+		fin.position.z = -0.31
+		fin.rotation.z = PI * 0.25
+		fin.rotation.y = PI * 0.25 * float(k) * 2.0
+		var fmat := StandardMaterial3D.new()
+		fmat.albedo_color = Color(0.72, 0.22, 0.18)
+		fin.material_override = fmat
+		holder.add_child(fin)
 
 func _ready() -> void:
 	add_to_group("bullet")
@@ -74,7 +128,7 @@ func _physics_process(delta: float) -> void:
 		queue_free()
 		return
 	global_position += velocity * delta
-	global_position.y = HIT_HEIGHT
+	global_position.y = ArenaTerrain.height_at(global_position.x, global_position.z) + HIT_HEIGHT
 	# 出界销毁
 	if absf(global_position.x) > 15.0 or absf(global_position.z) > 12.0:
 		queue_free()

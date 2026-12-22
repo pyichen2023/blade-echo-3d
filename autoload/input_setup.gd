@@ -17,6 +17,7 @@ const KEYS := {
 	"parry": [KEY_M],
 	"execute": [KEY_E],
 	"ultimate": [KEY_Q],
+	"jump": [KEY_C, KEY_F],
 }
 
 const AXES := [

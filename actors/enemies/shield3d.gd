@@ -17,6 +17,7 @@ var _swing_done := false
 var hitbox: Hitbox3D
 var _shield: MeshInstance3D
 var _shield_mat: StandardMaterial3D
+var _shield_base := Color("#dbe9ff")
 
 func _init() -> void:
 	max_hp = 110.0
@@ -25,6 +26,10 @@ func _init() -> void:
 	body_radius = 0.55
 	body_height = 1.25
 	body_color = Color("#8fa8c8")
+	role = Role.ANCHOR           # 高血量近战：直接压上，站桩顶住
+
+func model_file() -> String:
+	return "chr_shield.glb"
 
 func _add_extra_visual() -> void:
 	_shield = MeshInstance3D.new()
@@ -32,13 +37,31 @@ func _add_extra_visual() -> void:
 	b.size = Vector3(1.0, 1.1, 0.14)
 	_shield.mesh = b
 	_shield_mat = StandardMaterial3D.new()
-	_shield_mat.albedo_color = Color("#dbe9ff")
+	_shield_mat.albedo_color = _shield_base
 	_shield_mat.emission_enabled = true
 	_shield_mat.emission = Color(0.6, 0.75, 1.0)
 	_shield_mat.emission_energy_multiplier = 0.6
 	_shield.material_override = _shield_mat
 	_shield.position = Vector3(0, 0.85, 0.62)
 	_body.add_child(_shield)
+
+func _bind_model(mats: Dictionary) -> void:
+	super._bind_model(mats)
+	if mats.has("Shield") and mats["Shield"] is StandardMaterial3D:
+		_shield_mat = mats["Shield"]
+		_shield_base = _shield_mat.albedo_color
+
+func want_anim() -> Array:
+	if guard_broken_t > 0.0:
+		return ["guard_break", 0.8 / maxf(0.2, guard_break_time), guard_broken_t >= guard_break_time - 0.06]
+	if _swing > 0.0:
+		# 蓄势段 → bash_windup；命中帧起 → bash
+		if _t > windup_time + 0.12:
+			return ["bash_windup", 0.6 / maxf(0.1, windup_time), _swing >= windup_time + 0.22 - 0.05]
+		return ["bash", 0.25 / 0.22, _t > windup_time + 0.12 - 0.05]
+	if Vector3(velocity.x, 0.0, velocity.z).length() > 0.3:
+		return ["walk", 1.0]
+	return super.want_anim()
 
 func _setup_ai() -> void:
 	hitbox = Hitbox3D.new()
@@ -77,7 +100,7 @@ func on_parried() -> void:
 func _physics_process(delta: float) -> void:
 	guard_broken_t = maxf(0.0, guard_broken_t - delta)
 	if _shield_mat != null:
-		_shield_mat.albedo_color = Color("#dbe9ff") if guard_broken_t <= 0.0 else Color("#5b6a7c")
+		_shield_mat.albedo_color = _shield_base if guard_broken_t <= 0.0 else _shield_base.darkened(0.55)
 		_shield.visible = guard_broken_t <= 0.0
 	super._physics_process(delta)
 
@@ -106,9 +129,11 @@ func _ai(delta: float) -> void:
 			_swing = 0.0
 			hitbox.deactivate()
 			stagger_t = recover_time * 0.4
+			_release_token()
 		return
-	velocity = _face * move_speed
-	if to_p.length() < attack_range:
+	var dist := to_p.length()
+	velocity = _squad_move(p, to_p, dist) * move_speed
+	if _wants_attack(p, to_p, dist, attack_range) and _take_token():
 		_swing = windup_time + 0.22
 		_t = _swing
 		_swing_done = false

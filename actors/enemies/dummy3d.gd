@@ -11,3 +11,7 @@ func _init() -> void:
 	body_height = 1.0
 	body_color = Color("#ff5c7a")
 	bar_width = 1.1
+	role = Role.STATIC
+
+func model_file() -> String:
+	return "chr_dummy.glb"

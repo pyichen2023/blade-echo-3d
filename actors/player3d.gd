@@ -28,6 +28,12 @@ const PARRY_COOLDOWN := 0.32
 const EXECUTE_RANGE := 2.6
 const EXECUTE_DAMAGE := 60.0
 const KNOCK := 0.5
+const STAMINA_MAX := 3.0          # 体力：3 格，冲刺耗 1 格
+const STAMINA_REGEN := 0.85       # 每秒恢复格数（约 1.2s 一格，和 2D 版一致）
+const STAMINA_DELAY := 0.45       # 消耗后延迟多久开始恢复
+const JUMP_SPEED := 7.4           # 起跳初速 → 滞空约 0.70s，最高约 1.3m
+const GRAVITY := 21.0
+const JUMP_CUT := 0.45            # 提前松键把上升速度砍掉，做可变跳跃高度
 
 const ATTACKS := [
 	{"damage": 9.0, "windup": 0.05, "active": 0.07, "recovery": 0.15, "knockback": 30.0, "hitstop": 0.055, "trauma": 0.14, "reach": 1.5, "radius": 1.35, "lunge": 2.2, "posture": 12.0, "stagger": 0.22},
@@ -74,6 +80,13 @@ var _slash_dir := Vector3.RIGHT
 var _parry_t := 0.0
 var _parry_cd := 0.0
 var _execute_cd := 0.0
+var stamina := STAMINA_MAX
+var _stamina_delay := 0.0
+var _stamina_shown := -1.0
+var _y_vel := 0.0
+var _airborne := false
+var _land_t := 0.0
+var _victory := false
 
 # 强化词条
 var dmg_mult := 1.0
@@ -96,7 +109,9 @@ var _ring: MeshInstance3D
 var _ring_mat: StandardMaterial3D
 var _model: Node3D
 var _model_body_mat: StandardMaterial3D
-const MODEL_PATH := "res://assets/models/player.glb"
+var _anim: AnimationPlayer
+var _anim_name := ""
+const MODEL_PATH := "res://assets/models/chr_player.glb"
 
 func _ready() -> void:
 	add_to_group("player")
@@ -194,6 +209,75 @@ func _setup_model() -> void:
 	_body.visible = false
 	_sword.visible = false
 	_collect_mats(_model)
+	_anim = _find_anim_player(_model)
+	if _anim != null:
+		for n in ["idle", "run"]:
+			if _anim.has_animation(n):
+				_anim.get_animation(n).loop_mode = Animation.LOOP_LINEAR
+		print("[player] 动画: ", _anim.get_animation_list())
+		_play("idle", 1.0, true)
+
+func _find_anim_player(node: Node) -> AnimationPlayer:
+	if node is AnimationPlayer:
+		return node as AnimationPlayer
+	for c in node.get_children():
+		var r := _find_anim_player(c)
+		if r != null:
+			return r
+	return null
+
+## 播放角色动作（同名默认不重启；force=true 强制从头播）
+func _play(anim: String, speed: float = 1.0, force: bool = false) -> void:
+	if _anim == null or not _anim.has_animation(anim):
+		return
+	_anim.speed_scale = speed
+	if _anim_name == anim and not force:
+		return
+	_anim_name = anim
+	if "--dbg" in OS.get_cmdline_user_args():
+		print("[dbg] anim -> ", anim)
+	_anim.play(anim, 0.05 if not force else 0.0)
+
+## 当前状态对应的动作名（动画只做表现，判定仍在 _physics_process 里）
+func _heavy_anim() -> String:
+	match _heavy_kind:
+		HeavyKind.LAUNCH:
+			return "heavy_up"
+		HeavyKind.SLAM:
+			return "heavy_down"
+		HeavyKind.THRUST:
+			return "heavy_thrust"
+		HeavyKind.SPIN:
+			return "heavy_spin"
+	return "atk4"
+
+func _want_anim() -> Array:
+	if _victory:
+		return ["victory", 1.0]
+	match state:
+		State.DASH:
+			return ["dash", 1.0]
+		State.ATTACK:
+			if _is_heavy:
+				return [_heavy_anim(), 1.0]
+			return ["atk%d" % (_combo_idx + 1), 1.0]
+		State.DASH_SLASH:
+			return ["dash_slash", 1.0]
+		State.PARRY:
+			return ["parry", 1.0]
+		State.HEAVY_CHARGE:
+			return ["heavy_charge", 1.0 + 0.5 * _charged]
+		State.DASH_CHARGE:
+			return ["dash_charge", 1.0 + 0.8 * clampf(_dash_hold / DASH_CHARGE_MAX, 0.0, 1.0)]
+	if _airborne:
+		return ["jump", 1.0]
+	if _land_t > 0.0:
+		return ["jump_land", 1.0]
+	if _shoot_holding:
+		return ["shoot_charge", 1.0 + 0.6 * clampf(_shoot_hold / SHOOT_CHARGE_MAX, 0.0, 1.0)]
+	if Vector3(velocity.x, 0.0, velocity.z).length() > 0.6:
+		return ["run", 1.0]
+	return ["idle", 1.0]
 
 func _collect_mats(node: Node) -> void:
 	if node is MeshInstance3D:
@@ -228,10 +312,29 @@ func _physics_process(delta: float) -> void:
 			_update_dash_slash(delta)
 		State.PARRY:
 			_update_parry(delta)
+	# 跳跃：竖直方向单独积分（x/z 仍被 clamp 在场地内）
+	if _airborne:
+		_y_vel -= GRAVITY * delta
+		if _y_vel > 2.0 and not Input.is_action_pressed("jump"):
+			_y_vel *= JUMP_CUT            # 松开跳跃键 = 矮跳
+	velocity.y = _y_vel
 	move_and_slide()
 	global_position = Vector3(
-		clampf(global_position.x, ARENA_MIN.x, ARENA_MAX.x), 0.0,
+		clampf(global_position.x, ARENA_MIN.x, ARENA_MAX.x), global_position.y,
 		clampf(global_position.z, ARENA_MIN.y, ARENA_MAX.y))
+	# 三级台地：脚底跟随高度场（空中就等落回地面高度）
+	var gy := ArenaTerrain.height_at(global_position.x, global_position.z)
+	if _airborne:
+		if global_position.y <= gy:
+			_land_t = 0.16
+			Audio.play("dash", 0.10, -6.0)
+			global_position.y = gy
+			_y_vel = 0.0
+			_airborne = false
+	else:
+		global_position.y = lerpf(global_position.y, gy, clampf(delta * 18.0, 0.0, 1.0))
+		if absf(global_position.y - gy) < 0.012:
+			global_position.y = gy
 	_update_visuals(delta)
 
 ## ---------- 输入 ----------
@@ -250,6 +353,8 @@ func _read_input() -> void:
 		_buffer("parry")
 	if Input.is_action_just_pressed("execute"):
 		_buffer("execute")
+	if Input.is_action_just_pressed("jump"):
+		_buffer("jump")
 
 func _buffer(action: String) -> void:
 	_buffered = action
@@ -333,6 +438,13 @@ func _tick(delta: float) -> void:
 	_shoot_cd = maxf(0.0, _shoot_cd - delta)
 	_parry_cd = maxf(0.0, _parry_cd - delta)
 	_execute_cd = maxf(0.0, _execute_cd - delta)
+	_land_t = maxf(0.0, _land_t - delta)
+	_stamina_delay = maxf(0.0, _stamina_delay - delta)
+	if _stamina_delay <= 0.0 and stamina < STAMINA_MAX:
+		stamina = minf(STAMINA_MAX, stamina + STAMINA_REGEN * delta)
+	if absf(stamina - _stamina_shown) > 0.02:
+		_stamina_shown = stamina
+		Events.player_stamina_changed.emit(stamina, STAMINA_MAX)
 	if _shoot_holding:
 		_shoot_hold += delta
 		if not Input.is_action_pressed("shoot"):
@@ -349,9 +461,13 @@ func _update_free(delta: float) -> void:
 		velocity = velocity.move_toward(dir * SPEED, ACCEL * delta)
 	else:
 		velocity = velocity.move_toward(Vector3.ZERO, FRICTION * delta)
+	if _consume("jump") and not _airborne:
+		_do_jump()
 	if _consume("dash") and _dash_cd <= 0.0:
-		_start_dash_charge()
-		return
+		if _has_stamina(1.0):
+			_start_dash_charge()
+			return
+		_toast_no_stamina()
 	if _consume("parry") and _parry_cd <= 0.0:
 		_start_parry()
 		return
@@ -392,7 +508,28 @@ func _update_dash(delta: float) -> void:
 
 ## ---------- 冲刺蓄力斩 ----------
 
+## ---------- 体力 / 跳跃 ----------
+
+func _has_stamina(n: float) -> bool:
+	return stamina >= n
+
+func _spend_stamina(n: float) -> void:
+	stamina = maxf(0.0, stamina - n)
+	_stamina_delay = STAMINA_DELAY
+
+func _toast_no_stamina() -> void:
+	Audio.play("dash", 0.09, -9.0)
+	Juice.add_trauma(0.06)
+
+func _do_jump() -> void:
+	_airborne = true
+	_y_vel = JUMP_SPEED
+	_land_t = 0.0
+	Audio.play("dash", 0.06, 5.0)
+	Fx.ring(Vector3(global_position.x, 0.08, global_position.z), 1.1, Color(0.6, 0.9, 1.0), 0.18, 0.06)
+
 func _start_dash_charge() -> void:
+	_spend_stamina(1.0)
 	state = State.DASH_CHARGE
 	_state_t = 0.0
 	_dash_hold = 0.0
@@ -501,7 +638,7 @@ func _update_attack(delta: float) -> void:
 		hitbox.deactivate()
 		_start_parry()
 		return
-	if _state_t >= windup + active and _consume("dash") and _dash_cd <= 0.0:
+	if _state_t >= windup + active and _consume("dash") and _dash_cd <= 0.0 and _has_stamina(1.0):
 		hitbox.deactivate()
 		_start_dash(_move_dir())
 		return
@@ -722,6 +859,10 @@ func _parry_success() -> void:
 	if heal_on_parry > 0.0 and hp < max_hp:
 		hp = minf(max_hp, hp + heal_on_parry)
 		Events.player_hp_changed.emit(hp, max_hp)
+	if not Events.victory.is_connected(_on_victory):
+		Events.victory.connect(_on_victory)
+	if not Events.wave_changed.is_connected(_on_wave):
+		Events.wave_changed.connect(_on_wave)
 	Events.parry_success.emit()
 
 ## ---------- 处决 ----------
@@ -793,6 +934,13 @@ func _on_hurt(info: Dictionary) -> void:
 	if hp <= 0.0:
 		_die()
 
+func _on_victory() -> void:
+	_victory = true
+	_play("victory", 1.0, true)
+
+func _on_wave(_w: int, _t: int) -> void:
+	_victory = false
+
 func _die() -> void:
 	hp = max_hp
 	global_position = Vector3.ZERO
@@ -816,6 +964,12 @@ func charge_label() -> String:
 ## ---------- 视觉 ----------
 
 func _update_visuals(delta: float = 0.016) -> void:
+	# 骨骼动画：按状态切动作（进入攻击/冲刺/弹反的那几帧强制从头播）
+	if _anim != null:
+		var a := _want_anim()
+		var force := _state_t <= 0.03 and (state == State.ATTACK or state == State.DASH
+			or state == State.PARRY or state == State.DASH_SLASH)
+		_play(a[0], a[1], force)
 	# 朝向平滑旋转（减少镜头/角色跳动造成的眩晕）
 	if facing.length() > 0.01:
 		var want := atan2(facing.x, facing.z)

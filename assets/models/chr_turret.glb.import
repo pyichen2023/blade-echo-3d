@@ -3,13 +3,13 @@
 importer="scene"
 importer_version=1
 type="PackedScene"
-uid="uid://c0ch0wve8sq0v"
-path="res://.godot/imported/player.glb-ae1edf01baaba8d1685741a4f60c906f.scn"
+uid="uid://bwe7gk01p3lsw"
+path="res://.godot/imported/chr_turret.glb-412b8682e5dedb5777d5cd4acc53292e.scn"
 
 [deps]
 
-source_file="res://assets/models/player.glb"
-dest_files=["res://.godot/imported/player.glb-ae1edf01baaba8d1685741a4f60c906f.scn"]
+source_file="res://assets/models/chr_turret.glb"
+dest_files=["res://.godot/imported/chr_turret.glb-412b8682e5dedb5777d5cd4acc53292e.scn"]
 
 [params]
 

@@ -3,6 +3,14 @@ class_name EnemyBase3D
 ## 3D 敌人基类：血量/韧性/硬直/失衡/处决 + 3D 血条
 
 const KNOCK := 0.5
+## ---------- 群体战术常量 ----------
+const MAX_ATTACKERS := 2          # 同时最多 2 个敌人出手（联合进攻 / 包围）
+const LOW_HP_RATIO := 0.32        # 血量低于 32% → 变胆怯：拉开距离、贴脸才还手
+const SQUAD_RING := 2.4           # 近战待机环半径（围住玩家的距离，要小于攻击距离）
+const SQUAD_RING_LOW := 5.2       # 残血时的躲避半径
+
+## 角色分工
+enum Role { MELEE, FLANKER, RANGED, ANCHOR, STATIC }
 
 @export var max_hp := 100.0
 @export var max_posture := 100.0
@@ -13,6 +21,7 @@ const KNOCK := 0.5
 @export var body_color := Color("#ff5c7a")
 @export var broken_time := 2.4
 @export var bar_width := 1.2
+@export var role := Role.MELEE   # 近战 / 绕后 / 远程 / 高血锚点 / 不动
 
 var hp := 100.0
 var posture := 0.0
@@ -35,9 +44,30 @@ var _prompt: Label3D
 var _ring: MeshInstance3D
 var _ring_mat: StandardMaterial3D
 var _flash_mix := 0.0
+## 编队状态
+static var _attack_tokens := 0
+static var _slot_phase := 0.0
+static var _slot_assign := {}        # {instance_id: 角度}
+var _slot_angle := 0.0
+var _slot_t := 0.0
+var _token := false
+var _strafe_sign := 1.0
+var _anim: AnimationPlayer
+var _anim_name := ""
+var _hit_anim_t := 0.0
+static var _logged_anim := {}
+var _flank_wait := 0.0
+var _slot_dist := 99.0
+var _slot_wait := 0.0
+var _model: Node3D
+var _flash_from := Color.WHITE        # 白闪的基色（用 GLB 模型时取模型 Body 材质原色）
+var _emission_from := Color.BLACK     # 蓄力发光的基色/强度
+var _emission_energy_from := 0.5
+static var _logged_models := {}
 
 func _ready() -> void:
 	add_to_group("enemy")
+	_strafe_sign = 1.0 if get_instance_id() % 2 == 0 else -1.0
 	collision_layer = 1
 	collision_mask = 1
 	_spawn_pos = position
@@ -79,6 +109,91 @@ func _build_visual() -> void:
 	_body.material_override = _mat
 	add_child(_body)
 	_add_extra_visual()
+	_flash_from = body_color
+	_emission_from = body_color * 0.4
+	_emission_energy_from = 0.5
+	_setup_model()
+
+## 子类覆盖：返回要加载的 Blender 角色模型文件名（空字符串 = 用程序化胶囊）
+func model_file() -> String:
+	return ""
+
+## 加载 Blender 建模的角色（有模型就隐藏程序化胶囊及其装饰）
+func _setup_model() -> void:
+	var f := model_file()
+	if f == "":
+		return
+	var path := "res://assets/models/" + f
+	if not ResourceLoader.exists(path):
+		return
+	var ps := load(path) as PackedScene
+	if ps == null:
+		return
+	_model = ps.instantiate()
+	add_child(_model)
+	_body.visible = false
+	var mats := {}
+	_collect_model_mats(_model, mats)
+	_bind_model(mats)
+	if not _logged_models.has(f):
+		_logged_models[f] = true
+		print("[enemy] 使用 Blender 模型: ", f)
+	_anim = _find_anim_player(_model)
+	if _anim != null:
+		for n in ["idle", "run", "walk"]:
+			if _anim.has_animation(n):
+				_anim.get_animation(n).loop_mode = Animation.LOOP_LINEAR
+		_play_anim("idle", 1.0, true)
+		if not _logged_anim.has(f):
+			_logged_anim[f] = true
+			print("[enemy] 模型动作: ", f, " -> ", _anim.get_animation_list())
+	if _mat != null:
+		_flash_from = _mat.albedo_color
+		_emission_from = _mat.emission
+		_emission_energy_from = _mat.emission_energy_multiplier
+
+func _find_anim_player(node: Node) -> AnimationPlayer:
+	if node is AnimationPlayer:
+		return node as AnimationPlayer
+	for c in node.get_children():
+		var r := _find_anim_player(c)
+		if r != null:
+			return r
+	return null
+
+## 播放敌人动作（同名默认不重启；force=true 从头播）
+func _play_anim(anim: String, speed: float = 1.0, force: bool = false) -> void:
+	if _anim == null or not _anim.has_animation(anim):
+		return
+	_anim.speed_scale = speed
+	if _anim_name == anim and not force:
+		return
+	_anim_name = anim
+	_anim.play(anim, 0.04 if not force else 0.0)
+
+## 当前该播的动作（子类覆盖；默认：受击 / 失衡 / 待机）
+func want_anim() -> Array:
+	if _hit_anim_t > 0.0:
+		return ["hit", 1.0, _hit_anim_t >= 0.22]
+	if broken_t > 0.0:
+		return ["break", 1.0, broken_t >= broken_time - 0.05]
+	return ["idle", 1.0]
+
+func _collect_model_mats(node: Node, out: Dictionary) -> void:
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		if mi.mesh != null:
+			for i in mi.mesh.get_surface_count():
+				var m := mi.get_active_material(i)
+				if m != null and m.resource_name != "":
+					out[m.resource_name] = m
+	for c in node.get_children():
+		_collect_model_mats(c, out)
+
+## 子类覆盖：按材质名接管模型材质（Body 由基类接管）
+func _bind_model(mats: Dictionary) -> void:
+	if mats.has("Body") and mats["Body"] is StandardMaterial3D:
+		_mat = mats["Body"]
 
 ## 子类覆盖：额外装饰（武器等）
 func _add_extra_visual() -> void:
@@ -141,6 +256,155 @@ func _build_ring() -> void:
 	_prompt.visible = false
 	add_child(_prompt)
 
+## ---------- 群体战术 ----------
+
+func _exit_tree() -> void:
+	_release_token()
+
+## 血量低于阈值 → 胆怯（会躲开）
+func _is_low_hp() -> bool:
+	return max_hp > 0.0 and hp <= max_hp * LOW_HP_RATIO
+
+## 攻击令牌：最多 MAX_ATTACKERS 个敌人同时出手
+func _take_token() -> bool:
+	if _token:
+		return true
+	if _attack_tokens >= MAX_ATTACKERS:
+		return false
+	_attack_tokens += 1
+	_token = true
+	return true
+
+func _release_token() -> void:
+	if _token:
+		_token = false
+		_attack_tokens = maxi(0, _attack_tokens - 1)
+
+## 由实例 id 最小的近战敌人做「主任」，每 0.22s 重新分配包围角度
+func _update_squad(delta: float) -> void:
+	if role == Role.RANGED or role == Role.STATIC:
+		return
+	_slot_t -= delta
+	if _slot_t > 0.0:
+		return
+	_slot_t = 0.22
+	var list: Array = []
+	for e in get_tree().get_nodes_in_group("enemy"):
+		if e is EnemyBase3D and not e.dead and e.role != Role.RANGED and e.role != Role.STATIC:
+			list.append(e)
+	if list.is_empty():
+		return
+	list.sort_custom(func(a, b): return a.get_instance_id() < b.get_instance_id())
+	var leader: EnemyBase3D = list[0]
+	if leader != self:
+		return
+	# 绕后单位 → 玩家背后 ±55° 扇形内平分；其余 → 正面 ±75° 扇形内平分
+	var flankers: Array = []
+	var others: Array = []
+	for e2 in list:
+		if e2.role == Role.FLANKER:
+			flankers.append(e2)
+		else:
+			others.append(e2)
+	for i in flankers.size():
+		var k := 0.0 if flankers.size() == 1 else (float(i) / float(flankers.size() - 1) - 0.5)
+		flankers[i]._slot_angle = PI + k * deg_to_rad(110.0)
+	for i in others.size():
+		var k2 := 0.0 if others.size() == 1 else (float(i) / float(others.size() - 1) - 0.5)
+		others[i]._slot_angle = k2 * deg_to_rad(150.0)
+
+## 我的目标角度（相对玩家朝向：0=正面 90=右侧 180=背后）
+func _my_slot_angle() -> float:
+	return _slot_angle
+
+func _squad_ring() -> float:
+	if _is_low_hp():
+		return SQUAD_RING_LOW
+	if role == Role.FLANKER:
+		return SQUAD_RING + 0.2      # 裂兵攻击距离 2.7
+	if role == Role.ANCHOR:
+		return SQUAD_RING - 0.9      # 铁盾卫攻击距离 1.6
+	return SQUAD_RING
+
+## 玩家朝向（水平面单位向量）
+func _player_facing(p: Node3D) -> Vector3:
+	var raw = p.get("facing") if p != null else null
+	if raw != null and raw is Vector3 and (raw as Vector3).length() > 0.01:
+		return Vector3(raw.x, 0.0, raw.z).normalized()
+	return Vector3.FORWARD
+
+## 包围移动：走向分配给自己的槽位；到位后沿切线绕圈；贴近则略退；互相避让
+func _squad_move(p: Node3D, to_p: Vector3, dist: float) -> Vector3:
+	var pf := _player_facing(p)
+	var ring := _squad_ring()
+	var radial: Vector3 = pf.rotated(Vector3.UP, _my_slot_angle()).normalized()
+	var target: Vector3 = p.global_position + radial * ring
+	var to_target: Vector3 = target - global_position
+	to_target.y = 0.0
+	_slot_dist = to_target.length()
+	var dir := Vector3.ZERO
+	if to_target.length() > 0.35:
+		dir = to_target.normalized()
+	else:
+		# 已到位：沿切线绕圈（残血时绕得更急）
+		dir = Vector3(-radial.z, 0.0, radial.x) * _strafe_sign * (0.85 if _is_low_hp() else 0.40)
+	# 绕后单位：玩家正面对着我 → 沿切线绕到侧后，而不是硬冲
+	if role == Role.FLANKER and dist < ring + 1.8 and dist > 0.4:
+		if (-to_p.normalized()).dot(pf) > 0.35:
+			var side := Vector3(-to_p.z, 0.0, to_p.x).normalized() * _strafe_sign
+			dir = (side * 0.9 + dir * 0.35).normalized()
+	# 贴脸（<1.3m）略退，但仍保持自己的槽位方向
+	if dist < 1.3:
+		dir = (dir * 0.35 + (-to_p).normalized() * 0.9).normalized()
+	# 残血：玩家靠近就果断拉开
+	if _is_low_hp() and dist < ring - 1.0:
+		dir = (-to_p).normalized()
+	# 同伴之间互相避让（否则 3 个人会挤成一坨）
+	for e in get_tree().get_nodes_in_group("enemy"):
+		if e == self or not (e is EnemyBase3D) or (e as EnemyBase3D).dead:
+			continue
+		var dv: Vector3 = global_position - (e as EnemyBase3D).global_position
+		dv.y = 0.0
+		var dl := dv.length()
+		if dl > 0.01 and dl < 1.5:
+			dir += dv / dl * (1.0 - dl / 1.5) * 1.4
+	return dir.normalized() if dir.length() > 1.0 else dir
+
+## 绕后单位：只从玩家侧后方出手（没绕到就继续绕；1.1s 兜底避免永远不出手）
+func _flank_ok(p: Node3D, to_p: Vector3) -> bool:
+	if role != Role.FLANKER:
+		return true
+	var pf: Vector3 = Vector3.FORWARD
+	var raw = p.get("facing")
+	if raw != null and raw is Vector3 and (raw as Vector3).length() > 0.01:
+		pf = Vector3(raw.x, 0.0, raw.z).normalized()
+	var behind_dot: float = (-to_p.normalized()).dot(pf)      # 1 = 正背后
+	if behind_dot > 0.30:
+		_flank_wait = 0.0
+		return true
+	_flank_wait += get_physics_process_delta_time()
+	return _flank_wait > 1.1
+
+## 该不该出手：
+##   1) 残血 → 只有被贴身才还手（否则躲开）
+##   2) 先走到分配给我的包围槽位再出手（否则所有人都会在来路上挤成一团）
+##      —— 3 秒还没到位就放弃绕位（保底，避免卡墙角永远不出手）
+func _wants_attack(p: Node3D, to_p: Vector3, dist: float, attack_range: float) -> bool:
+	if _is_low_hp():
+		return dist < attack_range * 0.35
+	# 先走到自己的包围位（角度误差 < 41°，且距离接近环半径）再出手
+	var want: Vector3 = _player_facing(p).rotated(Vector3.UP, _my_slot_angle())
+	var cur: Vector3 = -to_p.normalized()
+	var ok_angle: bool = want.dot(cur) > 0.75
+	var ok_dist: bool = absf(dist - _squad_ring()) < 0.95
+	if not (ok_angle and ok_dist):
+		_slot_wait += get_physics_process_delta_time()
+		if _slot_wait < 2.5:
+			return false
+	else:
+		_slot_wait = 0.0
+	return dist < attack_range
+
 func _setup_ai() -> void:
 	pass
 
@@ -180,22 +444,27 @@ func _physics_process(delta: float) -> void:
 	else:
 		posture = maxf(0.0, posture - posture_regen * delta)
 
+	# 注意顺序：必须先在 _ai 里算出想要的速度，再 move_and_slide（否则 AI 设的 velocity 无效）
 	velocity = Vector3(knock.x, 0.0, knock.z)
 	knock = knock.lerp(Vector3.ZERO, clampf(1.0 - exp(-9.0 * delta), 0.0, 1.0))
-	move_and_slide()
-	global_position = Vector3(
-		clampf(global_position.x, -11.0, 11.0), 0.0,
-		clampf(global_position.z, -7.0, 7.0))
-
+	_update_squad(delta)
 	if stagger_t <= 0.0 and broken_t <= 0.0:
 		_ai(delta)
+	move_and_slide()
+	var ex := clampf(global_position.x, -11.0, 11.0)
+	var ez := clampf(global_position.z, -7.0, 7.0)
+	global_position = Vector3(ex, lerpf(global_position.y, ArenaTerrain.height_at(ex, ez), clampf(delta * 14.0, 0.0, 1.0)), ez)
 
 func _update_visual(delta: float) -> void:
+	_hit_anim_t = maxf(0.0, _hit_anim_t - delta)
+	if _anim != null:
+		var a: Array = want_anim()
+		_play_anim(a[0], float(a[1]), a.size() > 2 and bool(a[2]))
 	# 白闪
 	var target := 1.0 if flash_t > 0.0 else 0.0
 	_flash_mix = lerpf(_flash_mix, target, clampf(delta * 30.0, 0.0, 1.0))
 	if _mat != null:
-		_mat.albedo_color = body_color.lerp(Color(1, 1, 1), _flash_mix)
+		_mat.albedo_color = _flash_from.lerp(Color(1, 1, 1), _flash_mix)
 	# 血条 / 韧性条
 	var show_bar := not dead and (hp < max_hp or posture > 0.0 or broken_t > 0.0)
 	_bar_bg.visible = show_bar
@@ -224,6 +493,7 @@ func _on_hurt(info: Dictionary) -> void:
 		dmg *= 1.5
 	hp = maxf(0.0, hp - dmg)
 	flash_t = 0.075
+	_hit_anim_t = 0.25
 	var dir: Vector3 = info.dir
 	var kscale := KNOCK * lerpf(1.0, 0.25, clampf(1.0 - gmult, 0.0, 1.0))
 	knock = dir * float(info.knockback) * kscale
@@ -276,6 +546,7 @@ func _die() -> void:
 	if dead:
 		return
 	dead = true
+	_release_token()
 	hp = 0.0
 	_respawn_t = respawn_delay
 	hurtbox.set_deferred("monitorable", false)
