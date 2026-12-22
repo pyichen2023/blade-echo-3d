@@ -34,6 +34,35 @@ var _upgrades_label: Label
 var _gear_label: Label
 var _gear := {}          # {slot: GearItem}
 var _gear_drops := 0
+# ---- 叙事 / 剧情演出 ----
+var _chapter_layer: CanvasLayer
+var _chapter_title: Label
+var _chapter_sub: Label
+var _chapter_t := 0.0
+var _chapter_dur := 0.0
+var _subtitle_label: Label
+var _subtitle_t := 0.0
+var _intro_layer: CanvasLayer
+var _intro_label: Label
+var _intro_t := 0.0
+var _intro_active := false
+const INTRO_LINES := [
+	"七十二年前，山门被自己的回声吞了。",
+	"镜渊无底，进去的人只回来半个影子。",
+	"你是第十三把刀——前面十二个，都留在了镜子里。",
+]
+const CHAPTERS := {
+	1: ["第一层 · 残垣回廊", "「回声从脚下开始」"],
+	2: ["第二层 · 断碑之庭", "「它们记得每一个死者的名字」"],
+	3: ["第三层 · 无光井", "「这里没有影子，只有等你举刀的人」"],
+	4: ["第四层 · 万镜阶", "「你已经开始分不清哪面镜子是活的」"],
+	5: ["第五层 · 镜渊", "「镜渊在等你——它一直等着」"],
+}
+const BOSS_LINES := {
+	0: "镜渊：又一位寻刀的客人……把刀留下，影子我替你收着。",
+	2: "镜渊：你斩的每一道影子，都是你砍过的人。",
+	3: "镜渊：来——让我看看你的刀，能不能斩断回声。",
+}
 # ---- 灵韵 & 祭坛商店 ----
 var currency := 0
 var _currency_label: Label
@@ -132,7 +161,10 @@ func _ready() -> void:
 	Events.player_charge_slash.connect(func(_p): _tutorial.notify("charge_slash"))
 	Events.player_shoot.connect(func(): _tutorial.notify("shoot"))
 	Events.pot_broken.connect(_on_pot_broken)
-	Events.boss_phase.connect(func(p): _toast("镜渊 · 第 %d 阶段" % p, 2.0))
+	Events.boss_phase.connect(func(p):
+		_toast("镜渊 · 第 %d 阶段" % p, 2.0)
+		if BOSS_LINES.has(p):
+			_show_subtitle(BOSS_LINES[p], 2.8))
 	Events.victory.connect(_on_victory)
 	_on_player_hp_changed(player.hp, player.max_hp)
 
@@ -202,6 +234,14 @@ func _ready() -> void:
 		return
 
 	_start_room(1)
+	if not (_demo or _shot or _is_test_args(args)):
+		_play_intro()
+
+func _is_test_args(args: PackedStringArray) -> bool:
+	for a in args:
+		if String(a).begins_with("--test"):
+			return true
+	return false
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
@@ -287,6 +327,9 @@ func _build_hud() -> void:
 		_stamina_bars.append(fg)
 
 	_move_name_label = _mk(root, Vector2(0, 0), 12, Color(1, 0.88, 0.45))
+	_subtitle_label = _mk(root, Vector2(150, 392), 13, Color(0.92, 0.95, 1.0))
+	_subtitle_label.size = Vector2(560, 24)
+	_subtitle_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_counter_label = _mk(root, Vector2(16, 92), 12, Color(1.0, 0.92, 0.6))
 	_upgrades_label = _mk(root, Vector2(16, 440), 10, Color(0.68, 0.78, 0.92))
 	_upgrades_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -333,6 +376,9 @@ func _start_room(n: int) -> void:
 		_boss_mode = true
 		waves = []
 		_toast("第 5 层 · Boss 镜渊", 3.0)
+		if CHAPTERS.has(5):
+			_show_chapter(CHAPTERS[5][0], CHAPTERS[5][1])
+		_show_subtitle(BOSS_LINES[0], 3.0)
 		Audio.play("tele", 0.0, 0.0)
 		arena.build_pillars(99)   # 空场
 		arena.clear_pillars()
@@ -347,6 +393,8 @@ func _start_room(n: int) -> void:
 	arena.build_pillars(n - 1)
 	arena._build_pots()
 	_spawn_chest()
+	if CHAPTERS.has(n):
+		_show_chapter(CHAPTERS[n][0], CHAPTERS[n][1])
 	waves = _build_waves(n)
 	_toast("第 %d 层" % n)
 	_spawn_wave(0)
@@ -561,6 +609,70 @@ func _on_room_cleared() -> void:
 func _toast(text: String, dur: float = 2.0) -> void:
 	_toast_label.text = text
 	_toast_t = dur
+
+# ---------- 叙事演出 ----------
+
+func _show_chapter(title: String, sub: String, dur: float = 3.0) -> void:
+	if _chapter_layer != null:
+		_chapter_layer.queue_free()
+	_chapter_layer = CanvasLayer.new()
+	_chapter_layer.layer = 6
+	add_child(_chapter_layer)
+	var root := Control.new()
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_chapter_layer.add_child(root)
+	_chapter_title = _mk(root, Vector2(0, 168), 26, Color(0.98, 0.95, 0.86))
+	_chapter_title.size = Vector2(864, 36)
+	_chapter_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_chapter_title.text = title
+	_chapter_sub = _mk(root, Vector2(0, 210), 13, Color(0.72, 0.85, 1.0))
+	_chapter_sub.size = Vector2(864, 24)
+	_chapter_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_chapter_sub.text = sub
+	_chapter_t = 0.0
+	_chapter_dur = dur
+	Audio.play("chime", 0.02, -8.0)
+
+func _show_subtitle(text: String, dur: float = 2.6) -> void:
+	if _subtitle_label == null:
+		return
+	_subtitle_label.text = text
+	_subtitle_t = dur
+
+func _play_intro() -> void:
+	_intro_active = true
+	_intro_t = 0.0
+	_intro_layer = CanvasLayer.new()
+	_intro_layer.layer = 40
+	add_child(_intro_layer)
+	var dim := ColorRect.new()
+	dim.color = Color(0.01, 0.01, 0.02, 0.96)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_intro_layer.add_child(dim)
+	_intro_label = _mk(dim, Vector2(0, 210), 16, Color(0.95, 0.93, 0.88))
+	_intro_label.size = Vector2(864, 60)
+	_intro_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_intro_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_intro_label.text = ""
+	var tip := _mk(dim, Vector2(0, 430), 10, Color(0.6, 0.66, 0.75))
+	tip.size = Vector2(864, 20)
+	tip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	tip.text = "按 空格 跳过"
+
+func _update_intro(delta: float) -> void:
+	_intro_t += delta
+	var total := float(INTRO_LINES.size()) * 1.8
+	var idx := int(_intro_t / 1.8)
+	if idx < INTRO_LINES.size():
+		_intro_label.text = INTRO_LINES[idx]
+		var local := _intro_t - float(idx) * 1.8
+		_intro_label.modulate.a = clampf(local / 0.5, 0.0, 1.0) * clampf((1.8 - local) / 0.4, 0.0, 1.0)
+	if _intro_t >= total or Input.is_key_pressed(KEY_SPACE) or Input.is_key_pressed(KEY_ESCAPE):
+		_intro_active = false
+		if _intro_layer != null:
+			_intro_layer.queue_free()
+			_intro_layer = null
 
 # ---------- 三选一强化 ----------
 
@@ -855,6 +967,23 @@ func _chest_input() -> void:
 		_try_open_chest()
 
 func _process(delta: float) -> void:
+	if _intro_active:
+		_update_intro(delta)
+		return
+	if _chapter_layer != null:
+		_chapter_t += delta
+		var a := clampf(_chapter_t / 0.45, 0.0, 1.0) * clampf((_chapter_dur - _chapter_t) / 0.6, 0.0, 1.0)
+		_chapter_title.modulate.a = a
+		_chapter_sub.modulate.a = a
+		if _chapter_t >= _chapter_dur:
+			_chapter_layer.queue_free()
+			_chapter_layer = null
+	if _subtitle_t > 0.0:
+		_subtitle_t -= delta
+		if _subtitle_label != null:
+			_subtitle_label.modulate.a = clampf(_subtitle_t / 0.4, 0.0, 1.0)
+			if _subtitle_t <= 0.0:
+				_subtitle_label.text = ""
 	_chest_input()
 	_timer += delta
 	_update_camera(delta)
@@ -1019,6 +1148,11 @@ func _on_victory() -> void:
 	root.add_child(dim)
 	_mk(root, Vector2(360, 150), 30, Color(1, 0.93, 0.55)).text = "通 关 ！"
 	_mk(root, Vector2(300, 216), 14, Color(0.85, 0.95, 1.0)).text = "镜渊已被斩落 · 3D 版通关"
+	var epi := _mk(root, Vector2(0, 336), 12, Color(0.78, 0.86, 0.95))
+	epi.size = Vector2(864, 40)
+	epi.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	epi.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	epi.text = "「刀断了，回声还在。\n——但这一次，走出来的影子，是完整的。」"
 	_mk(root, Vector2(250, 254), 13, Color(0.9, 0.94, 1.0)).text = "层数 %d   最高连击 %d   总命中 %d   单次最高伤害 %.0f" % [room_index, _best_combo, _hits, _max_dmg]
 	var gs := _gear_summary()
 	if gs.size() > 0:
