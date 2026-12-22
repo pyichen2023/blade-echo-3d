@@ -26,6 +26,7 @@ func _init() -> void:
 	body_radius = 0.55
 	body_height = 1.25
 	body_color = Color("#8fa8c8")
+	reward_currency = 15
 	role = Role.ANCHOR           # 高血量近战：直接压上，站桩顶住
 
 func model_file() -> String:

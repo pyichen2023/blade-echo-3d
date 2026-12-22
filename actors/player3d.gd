@@ -28,7 +28,7 @@ const PARRY_COOLDOWN := 0.32
 const EXECUTE_RANGE := 2.6
 const EXECUTE_DAMAGE := 60.0
 const KNOCK := 0.5
-const STAMINA_MAX := 3.0          # 体力：3 格，冲刺耗 1 格
+const STAMINA_START := 3.0        # 初始体力格数（祭坛可提升）
 const STAMINA_REGEN := 0.85       # 每秒恢复格数（约 1.2s 一格，和 2D 版一致）
 const STAMINA_DELAY := 0.45       # 消耗后延迟多久开始恢复
 const JUMP_SPEED := 7.4           # 起跳初速 → 滞空约 0.70s，最高约 1.3m
@@ -84,7 +84,8 @@ var _slash_dir := Vector3.RIGHT
 var _parry_t := 0.0
 var _parry_cd := 0.0
 var _execute_cd := 0.0
-var stamina := STAMINA_MAX
+var stamina_max := STAMINA_START
+var stamina := STAMINA_START
 var _stamina_delay := 0.0
 var _stamina_shown := -1.0
 var _y_vel := 0.0
@@ -464,11 +465,11 @@ func _tick(delta: float) -> void:
 	_perfect_dodge_cd = maxf(0.0, _perfect_dodge_cd - delta)
 	_land_t = maxf(0.0, _land_t - delta)
 	_stamina_delay = maxf(0.0, _stamina_delay - delta)
-	if _stamina_delay <= 0.0 and stamina < STAMINA_MAX:
-		stamina = minf(STAMINA_MAX, stamina + STAMINA_REGEN * stamina_regen_mult * delta)
+	if _stamina_delay <= 0.0 and stamina < stamina_max:
+		stamina = minf(stamina_max, stamina + STAMINA_REGEN * stamina_regen_mult * delta)
 	if absf(stamina - _stamina_shown) > 0.02:
 		_stamina_shown = stamina
-		Events.player_stamina_changed.emit(stamina, STAMINA_MAX)
+		Events.player_stamina_changed.emit(stamina, stamina_max)
 	if _shoot_holding:
 		_shoot_hold += delta
 		if not Input.is_action_pressed("shoot"):
@@ -886,7 +887,7 @@ func _perfect_dodge() -> void:
 	_perfect_dodge_cd = 0.6
 	_perfect_dodges += 1
 	_counter_t = COUNTER_TIME
-	stamina = minf(STAMINA_MAX, stamina + PERFECT_DODGE_STAMINA)
+	stamina = minf(stamina_max, stamina + PERFECT_DODGE_STAMINA)
 	_parry_t = 0.0
 	Audio.play("chime", 0.04, -1.0)
 	Juice.slowmo(0.30, 0.32)

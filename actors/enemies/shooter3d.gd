@@ -22,6 +22,7 @@ func _init() -> void:
 	body_radius = 0.4
 	body_height = 1.0
 	body_color = Color("#c86bff")
+	reward_currency = 10
 	role = Role.RANGED
 
 func model_file() -> String:

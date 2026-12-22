@@ -38,6 +38,7 @@ enum Role { MELEE, FLANKER, RANGED, ANCHOR, STATIC }
 @export var role := Role.MELEE   # 近战 / 绕后 / 远程 / 高血锚点 / 不动
 
 var hp := 100.0
+var reward_currency := 8     # 击杀掉落的灵韵
 var dmg_mult := 1.0          # 敌人造成伤害的层数缩放（主场景写入）
 var posture := 0.0
 var stagger_t := 0.0
@@ -565,7 +566,7 @@ func _die() -> void:
 	hp = 0.0
 	_respawn_t = respawn_delay
 	hurtbox.set_deferred("monitorable", false)
-	Events.enemy_died.emit(global_position)
+	Events.enemy_died.emit(global_position, reward_currency)
 	Fx.spark(global_position + Vector3(0, body_height * 0.5, 0), Vector3.UP, true)
 	Fx.spark(global_position + Vector3(0, body_height * 0.5, 0), Vector3.RIGHT, false)
 	visible = false

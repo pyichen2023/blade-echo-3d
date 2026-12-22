@@ -26,6 +26,7 @@ func _init() -> void:
 	body_radius = 0.42
 	body_height = 1.0
 	body_color = Color("#ff6b6b")
+	reward_currency = 8
 	role = Role.FLANKER          # 高威胁：绕到玩家背后出手
 
 func model_file() -> String:

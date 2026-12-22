@@ -34,6 +34,13 @@ var _upgrades_label: Label
 var _gear_label: Label
 var _gear := {}          # {slot: GearItem}
 var _gear_drops := 0
+# ---- 灵韵 & 祭坛商店 ----
+var currency := 0
+var _currency_label: Label
+var _altar: Altar3D
+var _shop_open := false
+var _shop_layer: CanvasLayer
+var _shop_items: Array = []
 var _stamina_bars: Array = []
 var _stamina_warn_t := 0.0
 var _chest: Chest3D
@@ -178,6 +185,10 @@ func _ready() -> void:
 		_setup_sandbox()
 		_run_gear_test()
 		return
+	if "--test-shop" in args:
+		_start_room(1)
+		_run_shop_test()
+		return
 	if _demo:
 		_setup_sandbox()
 		player.position = Vector3(-1.2, 0, 0)
@@ -257,7 +268,7 @@ func _build_hud() -> void:
 	_hp_fg.color = Color("#5fd0ff")
 	root.add_child(_hp_fg)
 
-	for i in 3:
+	for i in 5:
 		var bg := ColorRect.new()
 		bg.position = Vector2(16 + i * 52, 62)
 		bg.size = Vector2(48, 7)
@@ -275,6 +286,8 @@ func _build_hud() -> void:
 	_upgrades_label = _mk(root, Vector2(16, 440), 10, Color(0.68, 0.78, 0.92))
 	_upgrades_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_upgrades_label.size = Vector2(300, 60)
+	_currency_label = _mk(root, Vector2(16, 108), 12, Color(1.0, 0.86, 0.45))
+	_currency_label.text = "灵韵 0"
 	_gear_label = _mk(root, Vector2(600, 10), 10, Color(0.9, 0.86, 0.72))
 	_gear_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_gear_label.size = Vector2(250, 60)
@@ -295,6 +308,9 @@ func _mk(parent: Control, pos: Vector2, size: int, color: Color) -> Label:
 
 func _start_room(n: int) -> void:
 	room_index = n
+	_close_shop()
+	if _altar != null and is_instance_valid(_altar):
+		_altar.deactivate()
 	_clear_room()
 	_door_open = false
 	_pending_upgrade = false
@@ -329,6 +345,13 @@ func _start_room(n: int) -> void:
 	_spawn_wave(0)
 
 ## 每层一个宝箱（放在 L1 平台右后角；按 E 打开 → 回血 + 一次三选一强化）
+func _spawn_altar() -> void:
+	if _altar == null or not is_instance_valid(_altar):
+		_altar = Altar3D.new()
+		add_child(_altar)
+	_altar.position = Vector3(-6.2, ArenaTerrain.height_at(-6.2, 3.4), 3.4)
+	_altar.activate()
+
 func _spawn_chest() -> void:
 	for c in get_tree().get_nodes_in_group("chest"):
 		c.queue_free()
@@ -473,7 +496,27 @@ func _update_room_label() -> void:
 	else:
 		_room_label.text = "第 %d 层 · 第 %d/%d 波 · 剩余敌人 %d" % [room_index, wave_index + 1, waves.size(), _alive]
 
-func _on_enemy_died(_pos: Vector3) -> void:
+func _add_currency(n: int) -> void:
+	if n <= 0:
+		return
+	currency += n
+	if _currency_label != null:
+		_currency_label.text = "灵韵 %d" % currency
+	Events.currency_changed.emit(n, currency)
+
+func _spend_currency(n: int) -> bool:
+	if currency < n:
+		return false
+	currency -= n
+	if _currency_label != null:
+		_currency_label.text = "灵韵 %d" % currency
+	Events.currency_changed.emit(-n, currency)
+	return true
+
+func _on_enemy_died(_pos: Vector3, reward: int = 0) -> void:
+	if _sandbox:
+		return
+	_add_currency(int(round(float(reward) * (1.0 + 0.1 * float(room_index - 1)))))
 	if _sandbox:
 		return
 	_alive = maxi(0, _alive - 1)
@@ -491,6 +534,8 @@ func _on_enemy_died(_pos: Vector3) -> void:
 
 func _on_room_cleared() -> void:
 	_door_open = true
+	if not _boss_mode:
+		_spawn_altar()
 	_update_room_label()
 	_toast("清场！走向右侧光门选择强化")
 	Audio.play("clear", 0.0, -3.0)
@@ -683,10 +728,114 @@ func _choose_upgrade(idx: int) -> void:
 	_pending_upgrade = false
 	_start_room(room_index + 1)
 
+# ---------- 灵韵祭坛商店 ----------
+
+## 商店商品（价格随层数上涨）
+func _shop_goods() -> Array:
+	var k := 1.0 + 0.12 * float(room_index - 1)
+	return [
+		{"id": "heal", "name": "疗伤泉", "desc": "回复 45 点生命", "price": int(round(35.0 * k))},
+		{"id": "vital", "name": "生命上限", "desc": "最大生命 +25 并回满", "price": int(round(70.0 * k))},
+		{"id": "stamina", "name": "体力精炼", "desc": "体力上限 +1 格（最多 5 格）", "price": int(round(90.0 * k))},
+		{"id": "relic", "name": "遗物铸炼", "desc": "随机锻造一件遗物（更强才换）", "price": int(round(110.0 * k))},
+	]
+
+func _show_shop() -> void:
+	if _shop_open:
+		return
+	_shop_open = true
+	_shop_items = _shop_goods()
+	_shop_layer = CanvasLayer.new()
+	_shop_layer.layer = 11
+	add_child(_shop_layer)
+	var root := Control.new()
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_shop_layer.add_child(root)
+	var dim := ColorRect.new()
+	dim.color = Color(0.02, 0.02, 0.04, 0.72)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.add_child(dim)
+	_mk(root, Vector2(40, 60), 18, Color(1.0, 0.9, 0.5)).text = "灵韵祭坛"
+	var cl := _mk(root, Vector2(40, 88), 12, Color(0.75, 0.85, 1.0))
+	cl.name = "CurrencyLabel"
+	var y := 130.0
+	for i in _shop_items.size():
+		var it: Dictionary = _shop_items[i]
+		var bg := ColorRect.new()
+		bg.position = Vector2(40, y)
+		bg.size = Vector2(560, 52)
+		bg.color = Color(0.08, 0.09, 0.14, 0.95)
+		root.add_child(bg)
+		_mk(root, Vector2(56, y + 8), 14, Color(1, 0.92, 0.6)).text = "[%d] %s" % [i + 1, it.name]
+		_mk(root, Vector2(56, y + 28), 11, Color(0.82, 0.88, 1.0)).text = it.desc
+		_mk(root, Vector2(470, y + 16), 13, Color(1.0, 0.86, 0.45)).text = "%d 灵韵" % int(it.price)
+		y += 60.0
+	_refresh_shop_labels(root)
+
+func _refresh_shop_labels(root: Control) -> void:
+	if root == null or not is_instance_valid(root):
+		return
+	var lbl := root.get_node_or_null("CurrencyLabel")
+	if lbl == null:
+		lbl = _mk(root, Vector2(40, 88), 12, Color(0.75, 0.85, 1.0))
+		lbl.name = "CurrencyLabel"
+	lbl.text = "当前灵韵：%d      按 1-4 购买，E / Esc 关闭" % currency
+
+func _buy(idx: int) -> void:
+	if not _shop_open or idx < 0 or idx >= _shop_items.size():
+		return
+	var it: Dictionary = _shop_items[idx]
+	if not _spend_currency(int(it.price)):
+		_toast("灵韵不足（需要 %d）" % int(it.price), 1.2)
+		Audio.play("dash", 0.05, -8.0)
+		return
+	Audio.play("chime", 0.05, -3.0)
+	match String(it.id):
+		"heal":
+			player.hp = minf(player.max_hp, player.hp + 45.0)
+			Events.player_hp_changed.emit(player.hp, player.max_hp)
+			_toast("疗伤泉：+45 生命", 1.4)
+		"vital":
+			player.max_hp += 25.0
+			player.hp = player.max_hp
+			Events.player_hp_changed.emit(player.hp, player.max_hp)
+			_toast("生命上限 +25", 1.4)
+		"stamina":
+			if player.stamina_max >= 5.0:
+				_toast("体力已达上限", 1.2)
+				_add_currency(int(it.price))
+				return
+			player.stamina_max += 1.0
+			player.stamina = player.stamina_max
+			Events.player_stamina_changed.emit(player.stamina, player.stamina_max)
+			_toast("体力上限 +1 格", 1.4)
+		"relic":
+			_drop_gear(room_index)
+	# 刷新价格显示
+	if _shop_layer != null:
+		_shop_layer.queue_free()
+		_shop_layer = null
+	_shop_open = false
+	_show_shop()
+
+func _close_shop() -> void:
+	if not _shop_open and _shop_layer == null:
+		return
+	_shop_open = false
+	if _shop_layer != null:
+		_shop_layer.queue_free()
+		_shop_layer = null
+
 # ==================== 帧更新 ====================
 
 func _chest_input() -> void:
 	if Input.is_action_just_pressed("execute"):
+		if _shop_open:
+			_close_shop()
+			return
+		if _altar != null and is_instance_valid(_altar) and _altar.in_range(player.global_position):
+			_show_shop()
+			return
 		_try_open_chest()
 
 func _process(delta: float) -> void:
@@ -727,6 +876,15 @@ func _process(delta: float) -> void:
 			_choose_upgrade(1)
 		elif Input.is_key_pressed(KEY_3):
 			_choose_upgrade(2)
+	if _shop_open:
+		if Input.is_key_pressed(KEY_1):
+			_buy(0)
+		elif Input.is_key_pressed(KEY_2):
+			_buy(1)
+		elif Input.is_key_pressed(KEY_3):
+			_buy(2)
+		elif Input.is_key_pressed(KEY_4):
+			_buy(3)
 	# 蓄力招式名（屏幕中下）
 	if _move_name_label != null:
 		var txt := player.charge_label()
@@ -749,7 +907,7 @@ func _process(delta: float) -> void:
 func _update_mouse_mode() -> void:
 	if DisplayServer.get_name() == "headless":
 		return
-	var free := get_tree().paused or _pending_upgrade or _victory_shown or _cursor_free
+	var free := get_tree().paused or _pending_upgrade or _shop_open or _victory_shown or _cursor_free
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if free else Input.MOUSE_MODE_CAPTURED
 
 func _update_camera(delta: float) -> void:
@@ -796,6 +954,7 @@ func _on_hit_landed(pos: Vector3, amount: float, heavy: bool, dir: Vector3) -> v
 func _on_stamina_changed(v: float, m: float) -> void:
 	for i in _stamina_bars.size():
 		var bar: ColorRect = _stamina_bars[i]
+		bar.visible = float(i) < m - 0.01
 		var fill := clampf(v - float(i), 0.0, 1.0)
 		bar.size.x = maxf(2.0, 46.0 * fill)
 		bar.color = Color("#9cf0c8") if fill > 0.02 else Color("#2c4a44")
@@ -1002,7 +1161,7 @@ func _run_move_test() -> void:
 	await get_tree().create_timer(1.0, true, false, true).timeout
 	print("[move-test] 矮跳最高=%.2fm（应明显低于高跳）" % short_apex)
 	# ---- 体力：连点 4 次冲刺，最多成功 3 次 ----
-	player.stamina = player.STAMINA_MAX
+	player.stamina = player.stamina_max
 	player._stamina_delay = 0.0
 	var ok_count := 0
 	for i in 4:
@@ -1015,10 +1174,53 @@ func _run_move_test() -> void:
 		await get_tree().create_timer(0.34, true, false, true).timeout
 	print("[move-test] 冲刺：尝试 4 次 成功 %d 次（应 3），剩余体力 %.2f" % [ok_count, player.stamina])
 	await get_tree().create_timer(2.6, true, false, true).timeout
-	print("[move-test] 回满后体力=%.2f（上限 %.1f）" % [player.stamina, player.STAMINA_MAX])
+	print("[move-test] 回满后体力=%.2f（上限 %.1f）" % [player.stamina, player.stamina_max])
 	get_tree().quit()
 
 ## 数值平衡表：每层的敌人总血量 vs 玩家 DPS / 生存时间（用来判断曲线是否陡峭）
+func _run_shop_test() -> void:
+	await get_tree().create_timer(0.5, true, false, true).timeout
+	# 1) 击杀掉灵韵
+	var c0: int = currency
+	for e in get_tree().get_nodes_in_group("enemy"):
+		if e is EnemyBase3D and not e.dead:
+			e._on_hurt({"damage": 9999.0, "knockback": 0.0, "hitstop": 0.0, "trauma": 0.0,
+				"dir": Vector3.RIGHT, "heavy": false, "source": null, "posture": 0.0, "stagger": 0.0})
+	await get_tree().create_timer(0.4, true, false, true).timeout
+	print("[shop-test] 清掉第一波后灵韵=%d（应 > 0）" % currency)
+	# 2) 清场 → 祭坛升起
+	var guard := 0
+	while not _door_open and guard < 40:
+		guard += 1
+		for e in get_tree().get_nodes_in_group("enemy"):
+			if e is EnemyBase3D and not e.dead:
+				e._on_hurt({"damage": 9999.0, "knockback": 0.0, "hitstop": 0.0, "trauma": 0.0,
+					"dir": Vector3.RIGHT, "heavy": false, "source": null, "posture": 0.0, "stagger": 0.0})
+		await get_tree().create_timer(0.25, true, false, true).timeout
+	print("[shop-test] 清场=%s 祭坛激活=%s" % [str(_door_open), str(_altar != null and _altar.active)])
+	# 3) 站到祭坛边上按 E 开店
+	_add_currency(300)
+	player.global_position = _altar.global_position + Vector3(0.8, 0, 0)
+	await get_tree().create_timer(0.2, true, false, true).timeout
+	_show_shop()
+	print("[shop-test] 商店打开=%s 商品数=%d" % [str(_shop_open), _shop_items.size()])
+	# 4) 买疗伤（HP 先扣到 40）
+	player.hp = 40.0
+	var cur_before: int = currency
+	_buy(0)
+	print("[shop-test] 买疗伤: HP 40→%.0f 灵韵 %d→%d（价 %d）" % [player.hp, cur_before, currency, int(_shop_items[0].price)])
+	# 5) 买体力
+	var st_before: float = player.stamina_max
+	_buy(2)
+	print("[shop-test] 买体力: 上限 %.0f→%.0f" % [st_before, player.stamina_max])
+	# 6) 灵韵不足时拒绝
+	currency = 0
+	player.hp = 40.0
+	_buy(0)
+	print("[shop-test] 灵韵不足: HP 仍=%.0f（应 40） shop_open=%s" % [player.hp, str(_shop_open)])
+	_close_shop()
+	get_tree().quit()
+
 func _run_gear_test() -> void:
 	await get_tree().process_frame
 	# 1) 各层掉落分布
@@ -1145,7 +1347,7 @@ func _run_dodge_test() -> void:
 	var d = dummies[0]
 	player.position = Vector3(-2.0, 0, 0)
 	player.velocity = Vector3.ZERO
-	player.stamina = player.STAMINA_MAX
+	player.stamina = player.stamina_max
 	player._dash_cd = 0.0
 	await get_tree().create_timer(0.2, true, false, true).timeout
 	# 1) 冲刺起手瞬间受击 → 见切
@@ -1186,7 +1388,7 @@ func _run_dodge_test() -> void:
 	_reset_dummy(d, Vector3(3.0, 0, 0))
 	player.position = Vector3(-4.0, 0, 0)
 	player._dash_cd = 0.0
-	player.stamina = player.STAMINA_MAX
+	player.stamina = player.stamina_max
 	player.hp = 100.0
 	await get_tree().create_timer(0.3, true, false, true).timeout
 	Input.action_press("dash")

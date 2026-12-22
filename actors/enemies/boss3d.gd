@@ -29,6 +29,7 @@ func _init() -> void:
 	body_color = Color("#9d7bff")
 	broken_time = 1.8
 	bar_width = 3.0
+	reward_currency = 120
 	role = Role.ANCHOR
 
 func model_file() -> String:
