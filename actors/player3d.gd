@@ -1024,6 +1024,8 @@ func _on_hurt(info: Dictionary) -> void:
 			src.on_parried()
 		_parry_success()
 		return
+	if "--dbg" in OS.get_cmdline_user_args():
+		print("[dbg] player hurt dmg=%.1f source=%s" % [float(info.damage), str(info.get("source"))])
 	hp = maxf(0.0, hp - float(info.damage) * (1.0 - clampf(armor, 0.0, 0.6)))
 	Audio.play("hurt", 0.08)
 	_iframe_t = 0.85

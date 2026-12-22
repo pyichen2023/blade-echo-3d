@@ -19,6 +19,7 @@ var _sub_t := 0.0
 var _dash_dir := Vector3.FORWARD
 var _core: MeshInstance3D
 var _core_mat: StandardMaterial3D
+var _combo_left := 0
 
 func _init() -> void:
 	max_hp = 1500.0
@@ -65,7 +66,7 @@ func want_anim() -> Array:
 			return ["dash_slash", 1.0, true]
 		"teleport":
 			return ["teleport", 1.0, true]
-		"ring", "fan", "spiral", "clones":
+		"ring", "fan", "spiral", "clones", "slam", "blink_combo":
 			return ["cast", 1.0 / _speed_mult(), true]
 	return super.want_anim()
 
@@ -120,23 +121,37 @@ func _ai(delta: float) -> void:
 		"dash_windup":
 			velocity = Vector3.ZERO
 			if _act_t >= (0.55 if phase < 3 else 0.36):
-				_act = "dash"
-				_act_t = 0.0
-				_dash_dir = _dir
-				_hitbox.prepare({
-					"damage": (18.0 + 6.0 * float(phase - 1)) * dmg_mult, "knockback": 70.0, "hitstop": 0.08,
-					"trauma": 0.35, "reach": 0.0, "radius": 1.7, "heavy": true,
-					"posture": 0.0, "stagger": 0.0,
-				}, _dash_dir, self)
-				_hitbox.position = Vector3(0, 0.9, 0)
-				_hitbox.activate()
-				Fx.slash(global_position, _dash_dir, 180.0, 3.0, true)
+				_begin_dash()
 		"dash":
 			velocity = _dash_dir * 20.0 * _speed_mult()
 			_hitbox.sweep_now()
 			if _act_t >= 0.30:
 				_hitbox.deactivate()
-				_end_action(0.55)
+				if _combo_left > 0:
+					_combo_left -= 1
+					_chain_blink(p)
+				else:
+					_end_action(0.55)
+		"slam":
+			# 天降镜刃：在玩家脚下 + 周围砸出预警圈
+			velocity = Vector3.ZERO
+			if _step == 0:
+				_step = 1
+				_sub_t = 0.0
+				_spawn_slam_aoes(p)
+			_sub_t += delta
+			if _sub_t >= 1.25:
+				_end_action(0.5)
+		"blink_combo":
+			# 瞬移到玩家身侧，连突三次
+			velocity = Vector3.ZERO
+			_sub_t -= delta
+			if _step == 0 and _sub_t <= 0.0:
+				_step = 1
+				_combo_left = 2 if phase < 3 else 3
+				_chain_blink(p)
+			elif _step == 0:
+				pass
 		"fan":
 			velocity = Vector3.ZERO
 			_sub_t -= delta
@@ -186,6 +201,64 @@ func _ai(delta: float) -> void:
 					Fx.ring(sh.position, 1.6, Color(0.8, 0.6, 1.0), 0.3, 0.12)
 			_end_action(0.7)
 
+func _begin_dash() -> void:
+	_act = "dash"
+	_act_t = 0.0
+	_dash_dir = _dir
+	_hitbox.prepare({
+		"damage": (18.0 + 6.0 * float(phase - 1)) * dmg_mult, "knockback": 70.0, "hitstop": 0.08,
+		"trauma": 0.35, "reach": 0.0, "radius": 1.7, "heavy": true,
+		"posture": 0.0, "stagger": 0.0,
+	}, _dash_dir, self)
+	_hitbox.position = Vector3(0, 0.9, 0)
+	_hitbox.activate()
+	Fx.slash(global_position, _dash_dir, 180.0, 3.0, true)
+	Audio.play("dash", 0.1, -3.0)
+
+## 瞬移到玩家附近并立刻起手突进（连斩 / 连突的每一段）
+func _chain_blink(p: Node3D) -> void:
+	if p != null:
+		var ang := randf() * TAU
+		var off := Vector3(cos(ang), 0.0, sin(ang)) * 3.4
+		global_position = Vector3(
+			clampf(p.global_position.x + off.x, -9.5, 9.5),
+			ArenaTerrain.height_at(p.global_position.x + off.x, p.global_position.z + off.z),
+			clampf(p.global_position.z + off.z, -6.0, 6.0))
+		Fx.ring(global_position, 2.6, Color(0.8, 0.65, 1.0), 0.28, 0.14)
+		Audio.play("tele", 0.08, -6.0)
+		var to: Vector3 = p.global_position - global_position
+		to.y = 0.0
+		if to.length() > 0.01:
+			_dir = to.normalized()
+	_act = "dash_windup"
+	_act_t = 0.30 if phase >= 3 else 0.20      # 连突时蓄势时间大幅缩短
+
+func _spawn_slam_aoes(p: Node3D) -> void:
+	Audio.play("tele", 0.05, -2.0)
+	Juice.add_trauma(0.2)
+	Fx.ring(global_position, 4.2, Color(1.0, 0.5, 0.4), 0.42, 0.18)
+	var base := global_position
+	if p != null:
+		base = p.global_position
+	var count := 3 if phase == 2 else (4 if phase >= 3 else 2)
+	for i in count:
+		var pos: Vector3
+		if i == 0:
+			pos = base
+		else:
+			var ang := randf() * TAU
+			var r := randf_range(1.6, 5.2)
+			pos = base + Vector3(cos(ang) * r, 0.0, sin(ang) * r)
+		pos.x = clampf(pos.x, -10.8, 10.8)
+		pos.z = clampf(pos.z, -6.9, 6.9)
+		_spawn_aoe(pos, 2.3, 0.95 + 0.12 * float(i), (20.0 + 5.0 * float(phase - 1)) * dmg_mult)
+
+func _spawn_aoe(pos: Vector3, radius: float, windup: float, dmg: float) -> void:
+	var aoe := Aoe3D.new()
+	aoe.setup(radius, windup, dmg, Color(1.0, 0.42, 0.30))
+	get_parent().add_child(aoe)
+	aoe.global_position = Vector3(pos.x, ArenaTerrain.height_at(pos.x, pos.z), pos.z)
+
 func _pick_action() -> void:
 	_cycle += 1
 	_step = 0
@@ -194,17 +267,18 @@ func _pick_action() -> void:
 	if phase == 1:
 		_act = ["dash_windup", "fan", "dash_windup", "ring"][_cycle % 4]
 	elif phase == 2:
-		if not _clones_done and _cycle % 4 == 3:
+		if not _clones_done and _cycle % 5 == 4:
 			_clones_done = true
 			_act = "clones"
 		else:
-			_act = ["teleport", "spiral", "dash_windup", "ring"][_cycle % 4]
+			_act = ["teleport", "slam", "spiral", "blink_combo", "dash_windup", "ring"][_cycle % 6]
 	else:
-		_act = ["dash_windup", "spiral", "teleport", "ring", "dash_windup"][_cycle % 5]
+		_act = ["dash_windup", "slam", "blink_combo", "spiral", "teleport", "ring", "blink_combo"][_cycle % 7]
 
 func _end_action(cool: float) -> void:
 	_act = ""
 	_act_t = 0.0
+	_combo_left = 0
 	_cool = cool / _speed_mult()
 	_hitbox.deactivate()
 

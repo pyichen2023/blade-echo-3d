@@ -226,6 +226,10 @@ func _ready() -> void:
 		_start_room(1)
 		_run_pot_test()
 		return
+	if "--test-boss2" in args:
+		_start_room(BOSS_ROOM)
+		_run_boss2_test()
+		return
 	if _demo:
 		_setup_sandbox()
 		player.position = Vector3(-1.2, 0, 0)
@@ -1328,6 +1332,72 @@ func _run_move_test() -> void:
 	get_tree().quit()
 
 ## 数值平衡表：每层的敌人总血量 vs 玩家 DPS / 生存时间（用来判断曲线是否陡峭）
+## Boss 新招式验证：AOE 预警圈结算 + 瞬移连突
+func _run_boss2_test() -> void:
+	await get_tree().create_timer(0.4, true, false, true).timeout
+	var boss: Boss3D = null
+	for e in get_tree().get_nodes_in_group("enemy"):
+		if e is Boss3D:
+			boss = e
+	if boss == null:
+		print("[boss2-test] ✗ 没找到 Boss")
+		get_tree().quit()
+		return
+	player.global_position = Vector3(0, 0, 0)
+	player.hp = 200.0
+	player.max_hp = 200.0
+	boss._cool = 999.0                   # 冻住 Boss AI，只测招式本身
+	# 1) slam AOE：站在圈里被炸
+	boss.global_position = Vector3(6.0, 0, 0)
+	boss.hp = boss.max_hp * 0.5          # 让真实血量落在阶段 2
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	boss._cool = 999.0                   # 阶段切换会把 _cool 重置成 0.8，重新冻住
+	boss._spawn_slam_aoes(player)
+	await get_tree().create_timer(0.1, true, false, true).timeout
+	var aoe_n := 0
+	for n in get_tree().current_scene.get_children():
+		if n is Aoe3D:
+			aoe_n += 1
+	var hp0: float = player.hp
+	await get_tree().create_timer(1.4, true, false, true).timeout
+	print("[boss2-test] 阶段%d 天降镜刃：生成预警圈=%d（应 3） 站桩玩家掉血=%.0f" % [boss.phase, aoe_n, hp0 - player.hp])
+	# 2) 站在圈外不掉血
+	player.hp = 200.0
+	player._iframe_t = 0.0
+	boss.hp = boss.max_hp * 0.2          # 阶段 3
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	boss._cool = 999.0
+	boss._spawn_slam_aoes(player)
+	player.global_position = Vector3(-10.0, 0, -6.0)
+	await get_tree().create_timer(1.5, true, false, true).timeout
+	print("[boss2-test] 跑出圈外：掉血=%.0f（应 0）" % [200.0 - player.hp])
+	# 3) blink_combo：瞬移 + 连突次数
+	player.global_position = Vector3(0, 0, 0)
+	player.hp = 9999.0
+	player.max_hp = 9999.0
+	boss.hp = boss.max_hp * 0.5
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	boss._cool = 999.0
+	boss._act = "blink_combo"
+	boss._act_t = 0.0
+	boss._step = 0
+	boss._sub_t = 0.0
+	boss._cool = 0.0
+	var dashes := 0
+	var last_act := ""
+	var t := 0.0
+	while t < 3.0:
+		await get_tree().physics_frame
+		t += 1.0 / 60.0
+		if boss._act == "dash" and last_act != "dash":
+			dashes += 1
+		last_act = boss._act
+	print("[boss2-test] 阶段2 瞬移连突段数=%d（应 3=2+1） 当前动作=%s" % [dashes, boss._act])
+	get_tree().quit()
+
 func _run_pot_test() -> void:
 	await get_tree().create_timer(0.4, true, false, true).timeout
 	var pots := get_tree().get_nodes_in_group("pot")
