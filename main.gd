@@ -31,6 +31,9 @@ var _hint_label: Label
 var _move_name_label: Label
 var _counter_label: Label
 var _upgrades_label: Label
+var _gear_label: Label
+var _gear := {}          # {slot: GearItem}
+var _gear_drops := 0
 var _stamina_bars: Array = []
 var _stamina_warn_t := 0.0
 var _chest: Chest3D
@@ -171,6 +174,10 @@ func _ready() -> void:
 	if "--test-balance" in args:
 		_run_balance_test()
 		return
+	if "--test-gear" in args:
+		_setup_sandbox()
+		_run_gear_test()
+		return
 	if _demo:
 		_setup_sandbox()
 		player.position = Vector3(-1.2, 0, 0)
@@ -268,6 +275,10 @@ func _build_hud() -> void:
 	_upgrades_label = _mk(root, Vector2(16, 440), 10, Color(0.68, 0.78, 0.92))
 	_upgrades_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_upgrades_label.size = Vector2(300, 60)
+	_gear_label = _mk(root, Vector2(600, 10), 10, Color(0.9, 0.86, 0.72))
+	_gear_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_gear_label.size = Vector2(250, 60)
+	_gear_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 
 func _mk(parent: Control, pos: Vector2, size: int, color: Color) -> Label:
 	var l := Label.new()
@@ -338,9 +349,48 @@ func _try_open_chest() -> void:
 	if _chest.open():
 		player.hp = minf(player.max_hp, player.hp + 30.0)
 		Events.player_hp_changed.emit(player.hp, player.max_hp)
-		_toast("宝箱：回复 30 HP + 选择一份残响", 2.0)
-		_pending_upgrade = false
-		_show_upgrades()
+		_drop_gear(room_index)
+		_toast("宝箱：回复 30 HP + 遗物掉落", 2.2)
+
+## 遗物掉落：自动与当前槽位比较，更强则换上（换下的旧遗物属性精确回退）
+func _drop_gear(floor_num: int) -> GearItem:
+	var item := GearItem.roll(floor_num)
+	_gear_drops += 1
+	var cur = _gear.get(item.slot, null)
+	var equipped_txt := ""
+	if cur == null or item.power() > cur.power():
+		if cur != null:
+			(cur as GearItem).apply(player, -1)
+		item.apply(player, 1)
+		_gear[item.slot] = item
+		equipped_txt = "已装备 " + item.summary()
+	else:
+		equipped_txt = "比当前 %s 弱，未更换" % (cur as GearItem).display_name()
+	_toast("遗物·%s" % equipped_txt, 3.0)
+	_refresh_gear_hud()
+	Events.player_hp_changed.emit(player.hp, player.max_hp)
+	return item
+
+func _refresh_gear_hud() -> void:
+	if _gear_label == null:
+		return
+	var lines: Array = []
+	for slot in GearItem.SLOT_ORDER:
+		var it = _gear.get(slot, null)
+		if it == null:
+			lines.append("%s：—" % GearItem.SLOT_NAMES[slot])
+		else:
+			var g: GearItem = it
+			lines.append("%s：%s %s" % [GearItem.SLOT_NAMES[slot], g.item_name, GearItem.RARITY_NAME[g.rarity]])
+	_gear_label.text = "遗物\n" + "\n".join(lines)
+
+func _gear_summary() -> Array:
+	var out: Array = []
+	for slot in GearItem.SLOT_ORDER:
+		var it = _gear.get(slot, null)
+		if it != null:
+			out.append((it as GearItem).summary())
+	return out
 
 func _clear_room() -> void:
 	for e in get_tree().get_nodes_in_group("enemy"):
@@ -795,6 +845,12 @@ func _on_victory() -> void:
 	_mk(root, Vector2(360, 150), 30, Color(1, 0.93, 0.55)).text = "通 关 ！"
 	_mk(root, Vector2(300, 216), 14, Color(0.85, 0.95, 1.0)).text = "镜渊已被斩落 · 3D 版通关"
 	_mk(root, Vector2(250, 254), 13, Color(0.9, 0.94, 1.0)).text = "层数 %d   最高连击 %d   总命中 %d   单次最高伤害 %.0f" % [room_index, _best_combo, _hits, _max_dmg]
+	var gs := _gear_summary()
+	if gs.size() > 0:
+		var gl := _mk(root, Vector2(220, 284), 11, Color(0.86, 0.9, 0.78))
+		gl.text = "遗物：" + "   |   ".join(gs)
+		gl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		gl.size = Vector2(440, 40)
 	_mk(root, Vector2(370, 320), 14, Color(1, 0.9, 0.6)).text = "按 R 重新开始"
 
 # ==================== 沙盒 / 测试 ====================
@@ -963,6 +1019,51 @@ func _run_move_test() -> void:
 	get_tree().quit()
 
 ## 数值平衡表：每层的敌人总血量 vs 玩家 DPS / 生存时间（用来判断曲线是否陡峭）
+func _run_gear_test() -> void:
+	await get_tree().process_frame
+	# 1) 各层掉落分布
+	var counts := {"common": 0, "rare": 0, "epic": 0}
+	var slots := {}
+	for i in 200:
+		var g := GearItem.roll(3)
+		counts[g.rarity] += 1
+		slots[g.slot] = int(slots.get(g.slot, 0)) + 1
+	print("[gear-test] 第3层 200 次掉落稀有度分布: 凡 %d / 珍 %d / 绝 %d" % [counts.common, counts.rare, counts.epic])
+	print("[gear-test] 槽位分布: %s" % str(slots))
+	# 2) 装备 / 卸下 数值对称（无泄漏）
+	var snap := _stat_snapshot()
+	var it := GearItem.roll(4, "blade")
+	it.affixes = {"damage": 3, "crit": 2, "hp": 2, "armor": 1}
+	it.apply(player, 1)
+	var mid := _stat_snapshot()
+	it.apply(player, -1)
+	var back := _stat_snapshot()
+	var leak := false
+	for k in snap:
+		if absf(float(snap[k]) - float(back[k])) > 0.0001:
+			leak = true
+			print("[gear-test] ✗ 泄漏字段 %s: %s → %s" % [k, str(snap[k]), str(back[k])])
+	print("[gear-test] 装备/卸下对称=%s  装备后: %s" % [str(not leak), str(mid)])
+	# 3) 宝箱实跑：掉 3 件，验证只换更强、属性单调
+	player.hp = 1.0
+	var before := _stat_snapshot()
+	for i in 3:
+		_drop_gear(2 + i)
+	var after := _stat_snapshot()
+	print("[gear-test] 连掉 3 件后: 伤害×%.2f 暴击%.1f%% 生命%.0f 遗物=%s" % [player.dmg_mult, player.crit_chance * 100.0, player.max_hp, str(_gear_summary())])
+	print("[gear-test] 掉落前 dmg=%.2f → 后 %.2f（应不减）" % [float(before.dmg_mult), float(after.dmg_mult)])
+	get_tree().quit()
+
+func _stat_snapshot() -> Dictionary:
+	return {
+		"dmg_mult": player.dmg_mult, "crit_chance": player.crit_chance, "lifesteal": player.lifesteal,
+		"max_hp": player.max_hp, "armor": player.armor, "move_mult": player.move_mult,
+		"stamina_regen_mult": player.stamina_regen_mult, "dash_iframe_mult": player.dash_iframe_mult,
+		"parry_bonus": player.parry_bonus, "posture_mult": player.posture_mult,
+		"counter_bonus": player.counter_bonus, "charge_speed": player.charge_speed,
+		"execute_mult": player.execute_mult, "bullet_dmg_bonus": player.bullet_dmg_bonus,
+	}
+
 func _run_balance_test() -> void:
 	await get_tree().process_frame
 	# 玩家基础输出：4 段轻击循环
