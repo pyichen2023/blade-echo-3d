@@ -131,6 +131,7 @@ func _ready() -> void:
 	Events.enemy_died.connect(_on_enemy_died)
 	Events.player_charge_slash.connect(func(_p): _tutorial.notify("charge_slash"))
 	Events.player_shoot.connect(func(): _tutorial.notify("shoot"))
+	Events.pot_broken.connect(_on_pot_broken)
 	Events.boss_phase.connect(func(p): _toast("镜渊 · 第 %d 阶段" % p, 2.0))
 	Events.victory.connect(_on_victory)
 	_on_player_hp_changed(player.hp, player.max_hp)
@@ -188,6 +189,10 @@ func _ready() -> void:
 	if "--test-shop" in args:
 		_start_room(1)
 		_run_shop_test()
+		return
+	if "--test-pot" in args:
+		_start_room(1)
+		_run_pot_test()
 		return
 	if _demo:
 		_setup_sandbox()
@@ -331,6 +336,7 @@ func _start_room(n: int) -> void:
 		Audio.play("tele", 0.0, 0.0)
 		arena.build_pillars(99)   # 空场
 		arena.clear_pillars()
+		arena.clear_pots()
 		var b := Boss3D.new()
 		b.position = Vector3(6.0, 0, 0)
 		b.dmg_mult = _floor_dmg_scale(BOSS_ROOM)
@@ -339,6 +345,7 @@ func _start_room(n: int) -> void:
 		_update_room_label()
 		return
 	arena.build_pillars(n - 1)
+	arena._build_pots()
 	_spawn_chest()
 	waves = _build_waves(n)
 	_toast("第 %d 层" % n)
@@ -495,6 +502,15 @@ func _update_room_label() -> void:
 		_room_label.text = "第 %d 层 · 已清场 → 走向右侧光门强化" % room_index
 	else:
 		_room_label.text = "第 %d 层 · 第 %d/%d 波 · 剩余敌人 %d" % [room_index, wave_index + 1, waves.size(), _alive]
+
+func _on_pot_broken(_pos: Vector3, reward: int, heal: float) -> void:
+	if _sandbox:
+		return
+	_add_currency(reward * (1 + (room_index - 1) / 2))
+	if heal > 0.0:
+		player.hp = minf(player.max_hp, player.hp + heal)
+		Events.player_hp_changed.emit(player.hp, player.max_hp)
+		_toast("陶罐：+%d 生命" % int(heal), 1.0)
 
 func _add_currency(n: int) -> void:
 	if n <= 0:
@@ -1178,6 +1194,26 @@ func _run_move_test() -> void:
 	get_tree().quit()
 
 ## 数值平衡表：每层的敌人总血量 vs 玩家 DPS / 生存时间（用来判断曲线是否陡峭）
+func _run_pot_test() -> void:
+	await get_tree().create_timer(0.4, true, false, true).timeout
+	var pots := get_tree().get_nodes_in_group("pot")
+	print("[pot-test] 生成陶罐=%d 个" % pots.size())
+	if pots.is_empty():
+		get_tree().quit()
+		return
+	var pot = pots[0]
+	var c0: int = currency
+	player.global_position = pot.global_position + Vector3(-1.0, 0, 0)
+	player.facing = Vector3.RIGHT
+	player.velocity = Vector3.ZERO
+	await get_tree().create_timer(0.25, true, false, true).timeout
+	Input.action_press("attack")
+	await get_tree().create_timer(0.06, true, false, true).timeout
+	Input.action_release("attack")
+	await get_tree().create_timer(0.4, true, false, true).timeout
+	print("[pot-test] 攻击陶罐: 已破坏=%s 灵韵 %d→%d" % [str(not is_instance_valid(pot)), c0, currency])
+	get_tree().quit()
+
 func _run_shop_test() -> void:
 	await get_tree().create_timer(0.5, true, false, true).timeout
 	# 1) 击杀掉灵韵

@@ -15,7 +15,9 @@ const TORCH_POS := [
 ]
 
 var _runes: Array = []
+var _torch_lights: Array = []
 var _t := 0.0
+var _pots: Array = []
 var pillar_positions: Array = []
 var using_map_model := false
 var using_pillar_model := false
@@ -27,6 +29,8 @@ func _ready() -> void:
 	_build_rune()
 	_build_torches()
 	_build_env()
+	_build_dust()
+	_build_moon()
 
 ## 加载 Blender 建模的地图（地板/墙/门拱/角楼/火盆/瓦砾，纯视觉）
 func _build_map_model() -> bool:
@@ -135,19 +139,30 @@ func _build_torches() -> void:
 			l.omni_range = 12.0
 			l.position = pos + Vector3(0, 1.4, 0)
 			add_child(l)
+			_torch_lights.append(l)
 		torch_i += 1
 
 func _build_env() -> void:
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
-	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color(0.020, 0.012, 0.016)
+	# 程序化夜空：顶部深紫 → 地平线猩红，和火把/符文呼应
+	var sky := Sky.new()
+	var sm := ProceduralSkyMaterial.new()
+	sm.sky_top_color = Color(0.035, 0.028, 0.075)
+	sm.sky_horizon_color = Color(0.30, 0.10, 0.11)
+	sm.ground_bottom_color = Color(0.02, 0.012, 0.018)
+	sm.ground_horizon_color = Color(0.22, 0.09, 0.10)
+	sm.sun_angle_max = 12.0
+	sky.sky_material = sm
+	env.background_mode = Environment.BG_SKY
+	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.42, 0.27, 0.28)
-	env.ambient_light_energy = 0.50
+	env.ambient_light_color = Color(0.42, 0.27, 0.30)
+	env.ambient_light_energy = 0.55
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.16, 0.06, 0.07)
-	env.fog_density = 0.012
+	env.fog_light_color = Color(0.17, 0.065, 0.075)
+	env.fog_density = 0.010
+	env.glow_enabled = false
 	we.environment = env
 	add_child(we)
 	var dl := DirectionalLight3D.new()
@@ -158,11 +173,114 @@ func _build_env() -> void:
 	add_child(dl)
 
 
+## 空气浮尘（CPUParticles3D，核显友好）
+func _build_dust() -> void:
+	var p := CPUParticles3D.new()
+	p.amount = 90
+	p.lifetime = 9.0
+	p.preprocess = 9.0
+	p.randomness = 0.6
+	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	p.emission_box_extents = Vector3(HALF_X, 2.2, HALF_Z)
+	p.direction = Vector3(0, 1, 0)
+	p.spread = 35.0
+	p.gravity = Vector3(0, 0.05, 0)
+	p.initial_velocity_min = 0.05
+	p.initial_velocity_max = 0.22
+	p.scale_amount_min = 0.5
+	p.scale_amount_max = 1.4
+	p.mesh = _dust_mesh()
+	p.material_override = _dust_material()
+	p.position = Vector3(0, 2.4, 0)
+	add_child(p)
+
+func _dust_mesh() -> Mesh:
+	var q := QuadMesh.new()
+	q.size = Vector2(0.075, 0.075)
+	return q
+
+func _dust_material() -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	m.albedo_color = Color(1.0, 0.72, 0.55, 0.35)
+	m.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	m.vertex_color_use_as_albedo = true
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	return m
+
+## 天上的月轮 + 远景星点
+func _build_moon() -> void:
+	var moon := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = 3.2
+	sm.height = 6.4
+	sm.radial_segments = 20
+	sm.rings = 10
+	moon.mesh = sm
+	var mm := StandardMaterial3D.new()
+	mm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mm.albedo_color = Color(0.86, 0.88, 1.0)
+	mm.emission_enabled = true
+	mm.emission = Color(0.72, 0.78, 1.0)
+	mm.emission_energy_multiplier = 1.2
+	moon.material_override = mm
+	moon.position = Vector3(-26.0, 30.0, -46.0)
+	add_child(moon)
+
+	# 星点
+	var stars := CPUParticles3D.new()
+	stars.amount = 70
+	stars.lifetime = 30.0
+	stars.preprocess = 30.0
+	stars.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	stars.emission_box_extents = Vector3(48.0, 14.0, 6.0)
+	stars.gravity = Vector3.ZERO
+	stars.initial_velocity_min = 0.0
+	stars.initial_velocity_max = 0.0
+	stars.mesh = _dust_mesh()
+	var stm := _dust_material()
+	stm.albedo_color = Color(0.85, 0.88, 1.0, 0.75)
+	stars.material_override = stm
+	stars.position = Vector3(0, 34.0, -52.0)
+	add_child(stars)
+
+func _build_pots() -> void:
+	clear_pots()
+	var spots := [
+		Vector3(-3.2, 0, -6.6), Vector3(3.4, 0, -6.6), Vector3(-8.2, 0, 1.2),
+		Vector3(8.4, 0, -1.4), Vector3(-1.8, 0, 6.7), Vector3(2.6, 0, 6.6),
+	]
+	for p in spots:
+		var pot := Pot3D.new()
+		pot.position = Vector3(p.x, ArenaTerrain.height_at(p.x, p.z), p.z)
+		pot.reward = 6
+		pot.heal = 8.0 if randf() < 0.3 else 0.0
+		add_child(pot)
+		_pots.append(pot)
+
+func clear_pots() -> void:
+	for p in _pots:
+		if is_instance_valid(p):
+			p.queue_free()
+	_pots.clear()
+
 func _process(delta: float) -> void:
 	_t += delta
 	for i in _runes.size():
 		var r: MeshInstance3D = _runes[i]
 		r.rotation.y = _t * (0.15 + 0.08 * float(i))
+		# 符文呼吸：亮-暗脉动，越外圈越慢
+		var mat := r.material_override as StandardMaterial3D
+		if mat != null:
+			var pulse := 0.22 + 0.14 * sin(_t * (1.1 + 0.4 * float(i)))
+			mat.albedo_color = Color(1.0, 0.22, 0.16, pulse)
+	# 火把闪烁
+	for i in _torch_lights.size():
+		var l: OmniLight3D = _torch_lights[i]
+		var n := sin(_t * 7.3 + float(i) * 2.1) * 0.5 + sin(_t * 2.7 + float(i)) * 0.5
+		l.light_energy = 2.6 + n * 0.7
 
 ## 每层柱子布局
 func clear_pillars() -> void:
