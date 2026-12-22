@@ -80,7 +80,18 @@ var _stamina_bars: Array = []
 var _stamina_warn_t := 0.0
 var _chest: Chest3D
 var _hp_fg: ColorRect
+var _hp_delay_fg: ColorRect
 var _hp_bg: ColorRect
+var _hp_display := 100.0
+var _hp_delay := 100.0
+var _boss_bar_root: Control
+var _boss_bar_fg: ColorRect
+var _boss_bar_delay: ColorRect
+var _boss_bar_posture: ColorRect
+var _boss_bar_label: Label
+var _boss_ref: EnemyBase3D
+var _boss_delay := 1.0
+var _combo_frame: ColorRect
 var _hurt_flash: ColorRect
 var _hurt_flash_t := 0.0
 var _tutorial: Tutorial
@@ -372,24 +383,36 @@ func _build_hud() -> void:
 	root.add_child(_hurt_flash)
 
 	_hp_bg = ColorRect.new()
-	_hp_bg.position = Vector2(16, 48)
-	_hp_bg.size = Vector2(150, 10)
-	_hp_bg.color = Color(0, 0, 0, 0.6)
+	_hp_bg.position = Vector2(14, 46)
+	_hp_bg.size = Vector2(194, 14)
+	_hp_bg.color = Color(0, 0, 0, 0.62)
 	root.add_child(_hp_bg)
+	_hp_delay_fg = ColorRect.new()
+	_hp_delay_fg.position = Vector2(16, 48)
+	_hp_delay_fg.size = Vector2(190, 10)
+	_hp_delay_fg.color = Color(0.85, 0.24, 0.30)
+	root.add_child(_hp_delay_fg)
 	_hp_fg = ColorRect.new()
-	_hp_fg.position = Vector2(18, 50)
-	_hp_fg.size = Vector2(146, 6)
+	_hp_fg.position = Vector2(16, 48)
+	_hp_fg.size = Vector2(190, 10)
 	_hp_fg.color = Color("#5fd0ff")
 	root.add_child(_hp_fg)
+	# 血条上的刻度（每 20% 一格）
+	for i in 4:
+		var tick := ColorRect.new()
+		tick.position = Vector2(16 + 38.0 * float(i + 1), 48)
+		tick.size = Vector2(1, 10)
+		tick.color = Color(0, 0, 0, 0.45)
+		root.add_child(tick)
 
 	for i in 5:
 		var bg := ColorRect.new()
-		bg.position = Vector2(16 + i * 52, 62)
+		bg.position = Vector2(16 + i * 52, 66)
 		bg.size = Vector2(48, 7)
 		bg.color = Color(0, 0, 0, 0.6)
 		root.add_child(bg)
 		var fg := ColorRect.new()
-		fg.position = Vector2(17 + i * 52, 63)
+		fg.position = Vector2(17 + i * 52, 67)
 		fg.size = Vector2(46, 5)
 		fg.color = Color("#9cf0c8")
 		root.add_child(fg)
@@ -409,6 +432,63 @@ func _build_hud() -> void:
 	_gear_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_gear_label.size = Vector2(250, 60)
 	_gear_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_build_boss_bar(root)
+
+func _build_boss_bar(root: Control) -> void:
+	_boss_bar_root = Control.new()
+	_boss_bar_root.position = Vector2(232, 30)
+	_boss_bar_root.size = Vector2(400, 46)
+	_boss_bar_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_boss_bar_root.visible = false
+	root.add_child(_boss_bar_root)
+	var bg := ColorRect.new()
+	bg.position = Vector2(0, 18)
+	bg.size = Vector2(400, 14)
+	bg.color = Color(0, 0, 0, 0.68)
+	_boss_bar_root.add_child(bg)
+	_boss_bar_delay = ColorRect.new()
+	_boss_bar_delay.position = Vector2(2, 20)
+	_boss_bar_delay.size = Vector2(396, 10)
+	_boss_bar_delay.color = Color(0.9, 0.3, 0.35)
+	_boss_bar_root.add_child(_boss_bar_delay)
+	_boss_bar_fg = ColorRect.new()
+	_boss_bar_fg.position = Vector2(2, 20)
+	_boss_bar_fg.size = Vector2(396, 10)
+	_boss_bar_fg.color = Color(0.72, 0.6, 1.0)
+	_boss_bar_root.add_child(_boss_bar_fg)
+	# 阶段刻度（66% / 33%）
+	for k in [0.33, 0.66]:
+		var tick := ColorRect.new()
+		tick.position = Vector2(2 + 396.0 * k, 18)
+		tick.size = Vector2(2, 14)
+		tick.color = Color(1.0, 0.9, 0.55, 0.9)
+		_boss_bar_root.add_child(tick)
+	# 韧性条
+	var pbg := ColorRect.new()
+	pbg.position = Vector2(0, 34)
+	pbg.size = Vector2(400, 5)
+	pbg.color = Color(0, 0, 0, 0.55)
+	_boss_bar_root.add_child(pbg)
+	_boss_bar_posture = ColorRect.new()
+	_boss_bar_posture.position = Vector2(1, 35)
+	_boss_bar_posture.size = Vector2(0, 3)
+	_boss_bar_posture.color = Color("#7de2ff")
+	_boss_bar_root.add_child(_boss_bar_posture)
+	_boss_bar_label = _mk(_boss_bar_root, Vector2(0, 0), 12, Color(0.95, 0.9, 1.0))
+	_boss_bar_label.size = Vector2(400, 18)
+	_boss_bar_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_boss_bar_label.text = "镜渊 · 回声之主"
+
+func _combo_rating(n: int) -> Array:
+	if n >= 30:
+		return ["S", Color(1.0, 0.85, 0.3)]
+	if n >= 18:
+		return ["A", Color(1.0, 0.65, 0.35)]
+	if n >= 10:
+		return ["B", Color(0.75, 0.92, 1.0)]
+	if n >= 5:
+		return ["C", Color(0.7, 0.85, 0.75)]
+	return ["", Color.WHITE]
 
 func _mk(parent: Control, pos: Vector2, size: int, color: Color) -> Label:
 	var l := Label.new()
@@ -1078,6 +1158,8 @@ func _process(delta: float) -> void:
 			_combo_label.text = ""
 	_hurt_flash_t = maxf(0.0, _hurt_flash_t - delta)
 	_hurt_flash.color.a = 0.32 * clampf(_hurt_flash_t / 0.35, 0.0, 1.0)
+	_update_hp_bars(delta)
+	_update_boss_bar(delta)
 	_update_mouse_mode()
 	if Input.is_action_just_pressed("ultimate"):
 		_toggle_lock()
@@ -1191,10 +1273,53 @@ func _on_hit_landed(pos: Vector3, amount: float, heavy: bool, dir: Vector3) -> v
 	Fx.damage_number(pos, amount, heavy)
 	Fx.spark(pos, dir, heavy)
 	if _combo >= 2:
-		_combo_label.text = "连击 x%d" % _combo
+		var rt := _combo_rating(_combo)
+		if rt[0] != "":
+			_combo_label.text = "连击 x%d  [%s]" % [_combo, rt[0]]
+			_combo_label.add_theme_color_override("font_color", rt[1])
+		else:
+			_combo_label.text = "连击 x%d" % _combo
+			_combo_label.add_theme_color_override("font_color", Color(1.0, 0.86, 0.35))
 	if _tutorial != null:
 		_tutorial.notify("heavy" if heavy else "hit")
 	Events.combo_changed.emit(_combo)
+
+## 血条缓动：主条快速跟随，延迟条慢慢追（给"刚才掉了多少"留个读数）
+func _update_hp_bars(delta: float) -> void:
+	var target: float = clampf(player.hp / maxf(1.0, player.max_hp), 0.0, 1.0)
+	_hp_display = lerpf(_hp_display, target, clampf(delta * 16.0, 0.0, 1.0))
+	if _hp_delay < _hp_display:
+		_hp_delay = _hp_display
+	_hp_delay = maxf(_hp_display, _hp_delay - delta * 0.45)
+	if _hp_fg != null:
+		_hp_fg.size.x = maxf(1.0, 190.0 * _hp_display)
+		_hp_fg.color = Color("#5fd0ff").lerp(Color("#ff6b6b"), clampf(1.0 - target * 1.8, 0.0, 1.0))
+	if _hp_delay_fg != null:
+		_hp_delay_fg.size.x = maxf(1.0, 190.0 * _hp_delay)
+
+func _update_boss_bar(delta: float) -> void:
+	if _boss_bar_root == null:
+		return
+	if _boss_ref == null or not is_instance_valid(_boss_ref) or _boss_ref.dead:
+		_boss_ref = null
+		for e in get_tree().get_nodes_in_group("enemy"):
+			if e is Boss3D and not (e as Boss3D).dead:
+				_boss_ref = e
+				_boss_delay = 1.0
+				break
+	if _boss_ref == null:
+		_boss_bar_root.visible = false
+		return
+	_boss_bar_root.visible = true
+	var ratio: float = clampf(_boss_ref.hp / maxf(1.0, _boss_ref.max_hp), 0.0, 1.0)
+	_boss_delay = maxf(ratio, _boss_delay - delta * 0.35)
+	_boss_bar_fg.size.x = maxf(1.0, 396.0 * ratio)
+	_boss_bar_delay.size.x = maxf(1.0, 396.0 * _boss_delay)
+	var ph: int = (_boss_ref as Boss3D).phase if (_boss_ref is Boss3D) else 1
+	_boss_bar_fg.color = [Color(0.72, 0.6, 1.0), Color(1.0, 0.62, 0.88), Color(1.0, 0.45, 0.45)][clampi(ph - 1, 0, 2)]
+	_boss_bar_label.text = "镜渊 · 回声之主 · 第 %d 阶段" % ph
+	var pr: float = clampf(_boss_ref.posture / maxf(1.0, _boss_ref.max_posture), 0.0, 1.0)
+	_boss_bar_posture.size.x = 398.0 * pr
 
 func _on_stamina_changed(v: float, m: float) -> void:
 	for i in _stamina_bars.size():
@@ -1205,8 +1330,11 @@ func _on_stamina_changed(v: float, m: float) -> void:
 		bar.color = Color("#9cf0c8") if fill > 0.02 else Color("#2c4a44")
 
 func _on_player_hp_changed(hp: float, max_hp: float) -> void:
-	if _hp_fg != null:
-		_hp_fg.size.x = 146.0 * clampf(hp / max_hp, 0.0, 1.0)
+	var r: float = clampf(hp / maxf(1.0, max_hp), 0.0, 1.0)
+	if _hp_fg != null and _hp_display > r + 0.5:
+		# 大额突变（换层 / 复活）直接对齐
+		_hp_display = r
+		_hp_delay = r
 
 func _on_player_damaged(_a: float) -> void:
 	_hurt_flash_t = 0.35
