@@ -523,6 +523,7 @@ func _start_room(n: int) -> void:
 		_toast("休整：生命上限 +%d，回复 %d%% 生命" % [int(FLOOR_MAXHP_GAIN), int(FLOOR_HEAL_RATIO * 100.0)], 2.4)
 	if n == BOSS_ROOM:
 		_boss_mode = true
+		Audio.set_music("boss")
 		waves = []
 		_toast("第 5 层 · Boss 镜渊", 3.0)
 		if CHAPTERS.has(5):
@@ -541,6 +542,7 @@ func _start_room(n: int) -> void:
 		return
 	arena.build_pillars(n - 1)
 	arena._build_pots()
+	Audio.set_music("calm")
 	_spawn_chest()
 	if CHAPTERS.has(n):
 		_show_chapter(CHAPTERS[n][0], CHAPTERS[n][1])
@@ -688,6 +690,8 @@ func _spawn_wave(i: int) -> void:
 		used += 1
 	Events.wave_changed.emit(i + 1, waves.size())
 	_update_room_label()
+	if not _boss_mode and i == 0:
+		Audio.set_music("battle")
 
 func _make_enemy(kind: String) -> EnemyBase3D:
 	match kind:
@@ -757,6 +761,7 @@ func _on_enemy_died(_pos: Vector3, reward: int = 0) -> void:
 
 func _on_room_cleared() -> void:
 	_door_open = true
+	Audio.set_music("calm")
 	if not _boss_mode:
 		_spawn_altar()
 	_update_room_label()
@@ -1098,6 +1103,7 @@ func _buy(idx: int) -> void:
 			_toast("体力上限 +1 格", 1.4)
 		"relic":
 			_drop_gear(room_index)
+	Audio.play("buy", 0.05, -2.0)
 	# 刷新价格显示
 	if _shop_layer != null:
 		_shop_layer.queue_free()
@@ -1368,6 +1374,8 @@ func _on_victory() -> void:
 		return
 	_victory_shown = true
 	_door_open = false
+	Audio.play("victory", 0.0, -2.0)
+	Audio.set_music("calm")
 	var layer := CanvasLayer.new()
 	layer.layer = 30
 	add_child(layer)
