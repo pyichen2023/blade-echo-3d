@@ -60,7 +60,7 @@ func _ai(delta: float) -> void:
 			drift = _aim                                    # 太远 → 靠近
 		else:
 			drift = Vector3(-_aim.z, 0.0, _aim.x) * _strafe_sign * 0.55   # 距离合适时绕步
-		velocity = drift * move_speed
+		velocity = drift * move_speed * speed_mult
 		# 拉弓/蓄势期间站定不动（射击时不能移动）
 		if _tele > 0.0:
 			velocity = Vector3.ZERO

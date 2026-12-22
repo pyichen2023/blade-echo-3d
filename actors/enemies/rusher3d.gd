@@ -80,7 +80,7 @@ func _ai(delta: float) -> void:
 	match ai:
 		AiState.CHASE:
 			# 编队移动：绕后单位先绕到玩家背后，再找机会出手
-			velocity = _squad_move(p, to_p, dist) * move_speed
+			velocity = _squad_move(p, to_p, dist) * move_speed * speed_mult
 			if _wants_attack(p, to_p, dist, attack_range) and _flank_ok(p, to_p) and _take_token():
 				ai = AiState.WINDUP
 				_ai_t = 0.0
@@ -99,7 +99,7 @@ func _ai(delta: float) -> void:
 				hitbox.position = Vector3(0, 0.5, 0)
 				hitbox.activate()
 		AiState.LUNGE:
-			velocity = _dir * lunge_speed
+			velocity = _dir * lunge_speed * speed_mult
 			_ai_t += delta
 			hitbox.sweep_now()
 			if _ai_t >= lunge_time:

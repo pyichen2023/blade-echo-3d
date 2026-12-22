@@ -39,6 +39,9 @@ enum Role { MELEE, FLANKER, RANGED, ANCHOR, STATIC }
 
 var hp := 100.0
 var reward_currency := 8     # 击杀掉落的灵韵
+var speed_mult := 1.0        # 精英词条「狂暴」的移速倍率
+var elite := false
+var elite_name := ""
 var dmg_mult := 1.0          # 敌人造成伤害的层数缩放（主场景写入）
 var posture := 0.0
 var stagger_t := 0.0
@@ -214,6 +217,29 @@ func _bind_model(mats: Dictionary) -> void:
 ## 子类覆盖：额外装饰（武器等）
 func _add_extra_visual() -> void:
 	pass
+
+## 精英化词条：狂暴（伤害 / 移速 / 掉落） 或 铁壁（血量 / 韧性 / 体型）
+func make_elite(kind: String) -> void:
+	elite = true
+	elite_name = kind
+	match kind:
+		"fury":
+			dmg_mult *= 1.30
+			speed_mult = 1.20
+			reward_currency = int(round(float(reward_currency) * 2.0))
+			body_color = Color(1.0, 0.55, 0.25)
+		_:
+			elite_name = "iron"
+			max_hp = round(max_hp * 1.7)
+			hp = max_hp
+			max_posture = round(max_posture * 1.5)
+			reward_currency = int(round(float(reward_currency) * 2.0))
+			body_color = Color(0.95, 0.82, 0.42)
+	scale = Vector3.ONE * 1.12
+	if _bar_fg != null:
+		var m := _bar_fg.material_override as StandardMaterial3D
+		if m != null:
+			m.albedo_color = Color(1.0, 0.55, 0.2)
 
 func _build_bars() -> void:
 	var y := body_height + 0.52

@@ -133,7 +133,7 @@ func _ai(delta: float) -> void:
 			_release_token()
 		return
 	var dist := to_p.length()
-	velocity = _squad_move(p, to_p, dist) * move_speed
+	velocity = _squad_move(p, to_p, dist) * move_speed * speed_mult
 	if _wants_attack(p, to_p, dist, attack_range) and _take_token():
 		_swing = windup_time + 0.22
 		_t = _swing

@@ -230,6 +230,10 @@ func _ready() -> void:
 		_start_room(BOSS_ROOM)
 		_run_boss2_test()
 		return
+	if "--test-elite" in args:
+		_setup_sandbox()
+		_run_elite_test()
+		return
 	if _demo:
 		_setup_sandbox()
 		player.position = Vector3(-1.2, 0, 0)
@@ -485,8 +489,8 @@ func _clear_room() -> void:
 const FLOOR_WAVES := {
 	1: [["rusher", "rusher"], ["rusher", "shooter"], ["rusher", "rusher", "shooter"]],
 	2: [["rusher", "shield", "shooter"], ["shield", "rusher", "rusher"], ["shield", "shooter", "shooter", "rusher"]],
-	3: [["shooter", "shooter", "rusher", "rusher"], ["shield", "shield", "shooter"], ["rusher", "rusher", "rusher", "shooter", "shooter"]],
-	4: [["shield", "rusher", "rusher", "shooter"], ["shield", "shield", "shooter", "shooter"], ["rusher", "rusher", "shooter", "shooter", "shield"]],
+	3: [["shooter", "shooter", "rusher", "rusher"], ["shield", "shield", "shooter", "turret"], ["rusher", "rusher", "shooter", "shooter", "turret"]],
+	4: [["shield", "rusher", "rusher", "turret"], ["shield", "shield", "shooter", "shooter", "turret"], ["rusher", "rusher", "shooter", "turret", "shield"]],
 }
 
 func _build_waves(n: int) -> Array:
@@ -534,6 +538,11 @@ func _spawn_wave(i: int) -> void:
 		e.hp = e.max_hp
 		e.dmg_mult = _floor_dmg_scale(room_index)
 		add_child(e)
+		# 精英化：越深越多，第 4 层起必出
+		var must_elite := used == 0 and room_index >= 4
+		if must_elite or randf() < _elite_chance(room_index):
+			e.make_elite("fury" if randf() < 0.5 else "iron")
+			Fx.ring(e.global_position, 2.2, Color(1.0, 0.75, 0.3), 0.3, 0.12)
 		_alive += 1
 		used += 1
 	Events.wave_changed.emit(i + 1, waves.size())
@@ -544,8 +553,13 @@ func _make_enemy(kind: String) -> EnemyBase3D:
 		"rusher": return Rusher3D.new()
 		"shield": return Shield3D.new()
 		"shooter": return Shooter3D.new()
+		"turret": return Turret3D.new()
 		"dummy": return Dummy3D.new()
 	return null
+
+## 精英出现概率（随层数上涨）
+func _elite_chance(n: int) -> float:
+	return clampf(0.06 + 0.07 * float(n - 1), 0.0, 0.34)
 
 func _update_room_label() -> void:
 	if _room_label == null:
@@ -1333,6 +1347,41 @@ func _run_move_test() -> void:
 
 ## 数值平衡表：每层的敌人总血量 vs 玩家 DPS / 生存时间（用来判断曲线是否陡峭）
 ## Boss 新招式验证：AOE 预警圈结算 + 瞬移连突
+## 新敌人「镜傀儡」+ 精英词条
+func _run_elite_test() -> void:
+	await get_tree().process_frame
+	for d in dummies:
+		d.queue_free()
+	dummies.clear()
+	player.global_position = Vector3(0, 0, 0)
+	player.hp = 400.0
+	player.max_hp = 400.0
+	var t := Turret3D.new()
+	t.position = Vector3(4.0, 0, 0)
+	t.fire_interval = 1.0
+	add_child(t)
+	var fury := Rusher3D.new()
+	fury.position = Vector3(-4.0, 0, 2.0)
+	add_child(fury)
+	fury.make_elite("fury")
+	var iron := Shield3D.new()
+	iron.position = Vector3(-3.0, 0, -3.0)
+	add_child(iron)
+	iron.make_elite("iron")
+	await get_tree().physics_frame
+	print("[elite-test] 镜傀儡 HP=%.0f 韧性=%.0f 灵韵=%d" % [t.max_hp, t.max_posture, t.reward_currency])
+	print("[elite-test] 狂暴裂兵: HP=%.0f 伤害×%.2f 移速×%.2f 灵韵=%d 精英=%s" % [fury.max_hp, fury.dmg_mult, fury.speed_mult, fury.reward_currency, fury.elite_name])
+	print("[elite-test] 铁壁盾卫: HP=%.0f 韧性=%.0f 灵韵=%d 精英=%s" % [iron.max_hp, iron.max_posture, iron.reward_currency, iron.elite_name])
+	# 让镜傀儡开火 3 秒，数子弹
+	var bullets_seen := 0
+	var tt := 0.0
+	while tt < 3.2:
+		await get_tree().physics_frame
+		tt += 1.0 / 60.0
+		bullets_seen = maxi(bullets_seen, get_tree().get_nodes_in_group("bullet").size())
+	print("[elite-test] 镜傀儡开火: 峰值子弹数=%d（8 向环） 玩家掉血=%.0f" % [bullets_seen, 400.0 - player.hp])
+	get_tree().quit()
+
 func _run_boss2_test() -> void:
 	await get_tree().create_timer(0.4, true, false, true).timeout
 	var boss: Boss3D = null
@@ -1521,8 +1570,9 @@ func _run_balance_test() -> void:
 		"rusher": 12.0 / (0.5 + 0.2 + 0.55),
 		"shield": 15.0 / (0.6 + 0.22 + 0.32),
 		"shooter": 8.0 * 0.6 / 1.9,      # 三连扇形，平均算 60% 命中
+		"turret": 9.0 * 0.45 * 8.0 / 2.0,  # 8 向环形，平均算 45% 命中
 	}
-	var enemy_hp := {"rusher": 55.0, "shield": 110.0, "shooter": 48.0}
+	var enemy_hp := {"rusher": 55.0, "shield": 110.0, "shooter": 48.0, "turret": 70.0}
 	print("[bal] 层 | 波数 | 敌人数 | 总血量 | 平均DPS(×2出手上限) | 玩家DPS(含成长) | 清场TTK | 玩家EHP | 能扛秒数")
 	for n in [1, 2, 3, 4, 5]:
 		if n == BOSS_ROOM:
