@@ -34,6 +34,10 @@ const STAMINA_DELAY := 0.45       # 消耗后延迟多久开始恢复
 const JUMP_SPEED := 7.4           # 起跳初速 → 滞空约 0.70s，最高约 1.3m
 const GRAVITY := 21.0
 const JUMP_CUT := 0.45            # 提前松键把上升速度砍掉，做可变跳跃高度
+const PERFECT_DODGE_WINDOW := 0.15   # 冲刺开始后这段时间内被判定命中 = 见切（完美闪避）
+const PERFECT_DODGE_STAMINA := 0.75  # 见切返还体力（格）
+const COUNTER_MULT := 1.6           # 见切后下一击增伤
+const COUNTER_TIME := 2.5           # 见切反击窗口（秒）
 
 const ATTACKS := [
 	{"damage": 9.0, "windup": 0.05, "active": 0.07, "recovery": 0.15, "knockback": 30.0, "hitstop": 0.055, "trauma": 0.14, "reach": 1.5, "radius": 1.35, "lunge": 2.2, "posture": 12.0, "stagger": 0.22},
@@ -99,6 +103,10 @@ var bullet_dmg_bonus := 0.0
 var execute_mult := 1.0
 var execute_heal := 15.0
 var heal_on_parry := 0.0
+# ---- 见切 / 反击 ----
+var _counter_t := 0.0
+var _perfect_dodge_cd := 0.0
+var _perfect_dodges := 0
 
 var hitbox: Hitbox3D
 var hurtbox: Hurtbox3D
@@ -438,6 +446,8 @@ func _tick(delta: float) -> void:
 	_shoot_cd = maxf(0.0, _shoot_cd - delta)
 	_parry_cd = maxf(0.0, _parry_cd - delta)
 	_execute_cd = maxf(0.0, _execute_cd - delta)
+	_counter_t = maxf(0.0, _counter_t - delta)
+	_perfect_dodge_cd = maxf(0.0, _perfect_dodge_cd - delta)
 	_land_t = maxf(0.0, _land_t - delta)
 	_stamina_delay = maxf(0.0, _stamina_delay - delta)
 	if _stamina_delay <= 0.0 and stamina < STAMINA_MAX:
@@ -464,8 +474,7 @@ func _update_free(delta: float) -> void:
 	if _consume("jump") and not _airborne:
 		_do_jump()
 	if _consume("dash") and _dash_cd <= 0.0:
-		if _has_stamina(1.0):
-			_start_dash_charge()
+		if _try_dodge():
 			return
 		_toast_no_stamina()
 	if _consume("parry") and _parry_cd <= 0.0:
@@ -481,6 +490,16 @@ func _update_free(delta: float) -> void:
 		return
 
 ## ---------- 冲刺 ----------
+
+## 闪避：按下即出（第 0 帧就有无敌帧，所以能吃到见切）；按住不放 → 冲刺结束后接蓄力斩
+func _try_dodge() -> bool:
+	if _dash_cd > 0.0:
+		return false
+	if not _has_stamina(1.0):
+		return false
+	_spend_stamina(1.0)
+	_start_dash(_move_dir())
+	return true
 
 func _start_dash(input_dir: Vector3) -> void:
 	_dash_dir = input_dir if input_dir != Vector3.ZERO else _aim_dir(Vector3.ZERO)
@@ -503,8 +522,12 @@ func _update_dash(delta: float) -> void:
 		_afterimage_t = 0.035
 		Fx.afterimage(global_position, Color(0.5, 0.9, 1.0))
 	if _state_t >= DASH_TIME:
-		state = State.FREE
-		velocity *= 0.4
+		if Input.is_action_pressed("dash"):
+			_start_dash_charge()      # 按住不放 → 接蓄力斩
+			velocity = Vector3.ZERO
+		else:
+			state = State.FREE
+			velocity *= 0.4
 
 ## ---------- 冲刺蓄力斩 ----------
 
@@ -529,7 +552,6 @@ func _do_jump() -> void:
 	Fx.ring(Vector3(global_position.x, 0.08, global_position.z), 1.1, Color(0.6, 0.9, 1.0), 0.18, 0.06)
 
 func _start_dash_charge() -> void:
-	_spend_stamina(1.0)
 	state = State.DASH_CHARGE
 	_state_t = 0.0
 	_dash_hold = 0.0
@@ -542,7 +564,8 @@ func _update_dash_charge(delta: float) -> void:
 	velocity = velocity.move_toward(Vector3.ZERO, FRICTION * delta)
 	var pressing := Input.is_action_pressed("dash")
 	if not pressing and _dash_hold < DASH_CHARGE_MIN:
-		_start_dash(_move_dir())
+		# 蓄力不足就松手：只当普通后摇，不额外扣体力
+		state = State.FREE
 		return
 	if not pressing:
 		_start_dash_slash(clampf((_dash_hold - DASH_CHARGE_MIN) / (DASH_CHARGE_MAX - DASH_CHARGE_MIN), 0.0, 1.0))
@@ -607,6 +630,10 @@ func _apply_mods(cfg: Dictionary) -> Dictionary:
 	var c := cfg.duplicate()
 	if c.has("damage"):
 		c["damage"] = float(c["damage"]) * dmg_mult
+		if _counter_t > 0.0:
+			# 见切反击：下一击增伤，并消耗掉这个 buff
+			c["damage"] = float(c["damage"]) * COUNTER_MULT
+			counter_spent()
 	if c.has("posture"):
 		c["posture"] = float(c["posture"]) * posture_mult
 	else:
@@ -640,7 +667,7 @@ func _update_attack(delta: float) -> void:
 		return
 	if _state_t >= windup + active and _consume("dash") and _dash_cd <= 0.0 and _has_stamina(1.0):
 		hitbox.deactivate()
-		_start_dash(_move_dir())
+		_try_dodge()
 		return
 	if _state_t >= windup + active + recovery:
 		hitbox.deactivate()
@@ -687,7 +714,7 @@ func _update_heavy_charge(delta: float) -> void:
 	facing = _aim_dir(_move_dir())
 	velocity = velocity.move_toward(Vector3.ZERO, FRICTION * delta)
 	if _consume("dash") and _dash_cd <= 0.0:
-		_start_dash(_move_dir())
+		_try_dodge()
 		return
 	if not Input.is_action_pressed("heavy") or _state_t > HEAVY_MAX_CHARGE + 0.7:
 		_start_heavy_release()
@@ -830,6 +857,31 @@ func _update_parry(delta: float) -> void:
 func is_parrying() -> bool:
 	return state == State.PARRY and _parry_t > 0.0
 
+# ---------- 见切（完美闪避） ----------
+
+func _perfect_dodge() -> void:
+	_perfect_dodge_cd = 0.6
+	_perfect_dodges += 1
+	_counter_t = COUNTER_TIME
+	stamina = minf(STAMINA_MAX, stamina + PERFECT_DODGE_STAMINA)
+	_parry_t = 0.0
+	Audio.play("chime", 0.04, -1.0)
+	Juice.slowmo(0.30, 0.32)
+	Juice.add_trauma(0.30)
+	Juice.punch_zoom(0.055)
+	Fx.afterimage(global_position, Color(1.0, 1.0, 1.0))
+	Fx.ring(global_position, 3.4, Color(0.78, 0.96, 1.0), 0.30, 0.14)
+	Events.perfect_dodge.emit()
+
+func counter_spent() -> void:
+	_counter_t = 0.0
+
+func counter_active() -> bool:
+	return _counter_t > 0.0
+
+func perfect_dodges() -> int:
+	return _perfect_dodges
+
 func try_parry_bullet(b: Node) -> bool:
 	if not is_parrying() or b == null:
 		return false
@@ -913,6 +965,9 @@ func is_invulnerable() -> bool:
 
 func _on_hurt(info: Dictionary) -> void:
 	if _iframe_t > 0.0:
+		# 见切：冲刺起手瞬间的无敌帧吃掉这次伤害
+		if state == State.DASH and _state_t <= PERFECT_DODGE_WINDOW and _perfect_dodge_cd <= 0.0:
+			_perfect_dodge()
 		return
 	if is_parrying():
 		var src = info.get("source")
@@ -943,6 +998,7 @@ func _on_wave(_w: int, _t: int) -> void:
 
 func _die() -> void:
 	hp = max_hp
+	_counter_t = 0.0
 	global_position = Vector3.ZERO
 	velocity = Vector3.ZERO
 	_iframe_t = 1.6

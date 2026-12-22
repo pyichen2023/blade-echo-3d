@@ -1,6 +1,6 @@
 extends Area3D
 class_name Hitbox3D
-## 3D 攻击判定盒（球形），与 2D 版同样的打击感触发链
+## 3D 攻击判定盒（椭球）：横向圆形判定，纵向拉伸以容许多级台地的高度差
 
 var active := false
 var damage := 10.0
@@ -27,6 +27,8 @@ func _ready() -> void:
 	_shape = SphereShape3D.new()
 	_shape.radius = 1.0
 	cs.shape = _shape
+	# 纵向拉到 1.5 倍：站在 L0 也能砍到台阶/祭坛上的目标（高差 1.2m 仍然能命中）
+	cs.scale = Vector3(1.0, 1.5, 1.0)
 	add_child(cs)
 	area_entered.connect(_on_area_entered)
 
@@ -44,7 +46,8 @@ func prepare(cfg: Dictionary, dir: Vector3, from: Node3D) -> void:
 	var flat := Vector3(dir.x, 0.0, dir.z).normalized()
 	var world_pos: Vector3 = from.global_position + flat * float(cfg.reach)
 	if is_inside_tree():
-		global_position = Vector3(world_pos.x, 0.0, world_pos.z)
+		# Y 用攻击者脚底高度 + 胸口高度（而不是 0），否则站在 L1/L2 上会全体空刀
+		global_position = Vector3(world_pos.x, from.global_position.y + 0.9, world_pos.z)
 	else:
 		position = flat * float(cfg.reach)
 	_shape.radius = float(cfg.radius)

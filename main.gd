@@ -23,6 +23,7 @@ var _combo_label: Label
 var _toast_label: Label
 var _hint_label: Label
 var _move_name_label: Label
+var _counter_label: Label
 var _stamina_bars: Array = []
 var _stamina_warn_t := 0.0
 var _chest: Chest3D
@@ -107,6 +108,7 @@ func _ready() -> void:
 	Events.player_stamina_changed.connect(_on_stamina_changed)
 	Events.enemy_broken.connect(_on_enemy_broken)
 	Events.parry_success.connect(_on_parry_success)
+	Events.perfect_dodge.connect(_on_perfect_dodge)
 	Events.execute_landed.connect(_on_execute_landed)
 	Events.enemy_died.connect(_on_enemy_died)
 	Events.player_charge_slash.connect(func(_p): _tutorial.notify("charge_slash"))
@@ -149,6 +151,10 @@ func _ready() -> void:
 	if "--test-ai" in args:
 		_setup_sandbox()
 		_run_ai_test()
+		return
+	if "--test-dodge" in args:
+		_setup_sandbox()
+		_run_dodge_test()
 		return
 	if _demo:
 		_setup_sandbox()
@@ -210,7 +216,7 @@ func _build_hud() -> void:
 	_combo_label = _mk(root, Vector2(16, 74), 15, Color(1.0, 0.86, 0.35))
 	_toast_label = _mk(root, Vector2(330, 96), 15, Color(1.0, 0.9, 0.45))
 	_hint_label = _mk(root, Vector2(16, 508), 10, Color(1, 1, 1, 0.55))
-	_hint_label.text = "WASD移动  滑动鼠标=转视角  滚轮缩放  V=固定镜头  Esc=释放鼠标  左键/J轻击  右键/K重击(↑上挑 ↓下劈 ←→突刺 原地回旋斩)  L弹幕  M弹反  E处决  空格冲刺/蓄力斩(耗1格体力)  C/F跳跃  Tab帮助"
+	_hint_label.text = "WASD移动  滑动鼠标=转视角  滚轮缩放  V=固定镜头  Esc=释放鼠标  左键/J轻击  右键/K重击(↑上挑 ↓下劈 ←→突刺 原地回旋斩)  L弹幕  M弹反  E处决  空格=闪避(瞬间)/按住蓄力斩(耗1格体力)  C/F跳跃  Tab帮助"
 
 	_hurt_flash = ColorRect.new()
 	_hurt_flash.color = Color(1.0, 0.15, 0.2, 0.0)
@@ -243,6 +249,7 @@ func _build_hud() -> void:
 		_stamina_bars.append(fg)
 
 	_move_name_label = _mk(root, Vector2(0, 0), 12, Color(1, 0.88, 0.45))
+	_counter_label = _mk(root, Vector2(16, 92), 12, Color(1.0, 0.92, 0.6))
 
 func _mk(parent: Control, pos: Vector2, size: int, color: Color) -> Label:
 	var l := Label.new()
@@ -529,6 +536,8 @@ func _process(delta: float) -> void:
 		var txt := player.charge_label()
 		_move_name_label.text = txt
 		_move_name_label.position = Vector2(430, 430)
+	if _counter_label != null:
+		_counter_label.text = "见切 · 下一击 ×%.1f" % Player3D.COUNTER_MULT if player.counter_active() else ""
 	if _shot and not _shot_done and _timer > 4.0:
 		_shot_done = true
 		var img := get_viewport().get_texture().get_image()
@@ -610,6 +619,11 @@ func _on_parry_success() -> void:
 	_toast("弹反！", 1.0)
 	if _tutorial != null:
 		_tutorial.notify("parry")
+
+func _on_perfect_dodge() -> void:
+	_toast("见切！下一击 ×%.1f" % Player3D.COUNTER_MULT, 1.2)
+	if _tutorial != null:
+		_tutorial.notify("dodge")
 
 func _on_execute_landed(_p: Vector3) -> void:
 	_toast("处决！", 1.2)
@@ -799,6 +813,64 @@ func _run_move_test() -> void:
 	print("[move-test] 冲刺：尝试 4 次 成功 %d 次（应 3），剩余体力 %.2f" % [ok_count, player.stamina])
 	await get_tree().create_timer(2.6, true, false, true).timeout
 	print("[move-test] 回满后体力=%.2f（上限 %.1f）" % [player.stamina, player.STAMINA_MAX])
+	get_tree().quit()
+
+func _run_dodge_test() -> void:
+	await get_tree().process_frame
+	var d = dummies[0]
+	player.position = Vector3(-2.0, 0, 0)
+	player.velocity = Vector3.ZERO
+	player.stamina = player.STAMINA_MAX
+	player._dash_cd = 0.0
+	await get_tree().create_timer(0.2, true, false, true).timeout
+	# 1) 冲刺起手瞬间受击 → 见切
+	Input.action_press("dash")
+	await get_tree().create_timer(0.04, true, false, true).timeout
+	var hp_before: float = player.hp
+	var st_before: float = player.stamina
+	player._on_hurt({"damage": 30.0, "knockback": 40.0, "dir": Vector3.RIGHT, "source": null})
+	var dodges: int = player.perfect_dodges()
+	var counter: bool = player.counter_active()
+	var hp_kept: bool = is_equal_approx(player.hp, hp_before)
+	print("[dodge-test] 见切触发=%s 掉血=%.0f→%.0f 反击buff=%s 体力 %.2f→%.2f" % [str(dodges == 1), hp_before, player.hp, str(counter), st_before, player.stamina])
+	Input.action_release("dash")
+	# 见切后的下一击应该 ×1.6
+	_reset_dummy(d, Vector3(0.4, 0, 0))
+	player.position = Vector3(-2.0, 0, 0)
+	player.facing = Vector3.RIGHT
+	await get_tree().create_timer(0.5, true, false, true).timeout
+	var dmg_before: float = d.hp
+	Input.action_press("attack")
+	await get_tree().create_timer(0.06, true, false, true).timeout
+	Input.action_release("attack")
+	await get_tree().create_timer(0.5, true, false, true).timeout
+	var boost_dmg: float = dmg_before - d.hp
+	# 对照组：无 buff 同样一击
+	_reset_dummy(d, Vector3(0.4, 0, 0))
+	player.position = Vector3(-2.0, 0, 0)
+	player.facing = Vector3.RIGHT
+	await get_tree().create_timer(0.5, true, false, true).timeout
+	var base_before: float = d.hp
+	Input.action_press("attack")
+	await get_tree().create_timer(0.06, true, false, true).timeout
+	Input.action_release("attack")
+	await get_tree().create_timer(0.5, true, false, true).timeout
+	var base_dmg: float = base_before - d.hp
+	print("[dodge-test] 见切反击伤害=%.0f / 普通一击=%.0f（应约 ×%.1f）  buff已消耗=%s" % [boost_dmg, base_dmg, Player3D.COUNTER_MULT, str(not player.counter_active())])
+	# 2) 冲刺末段受击不再算见切（会正常掉血）
+	_reset_dummy(d, Vector3(3.0, 0, 0))
+	player.position = Vector3(-4.0, 0, 0)
+	player._dash_cd = 0.0
+	player.stamina = player.STAMINA_MAX
+	player.hp = 100.0
+	await get_tree().create_timer(0.3, true, false, true).timeout
+	Input.action_press("dash")
+	await get_tree().create_timer(0.26, true, false, true).timeout
+	var n2: int = player.perfect_dodges()
+	var hp2: float = player.hp
+	player._on_hurt({"damage": 20.0, "knockback": 20.0, "dir": Vector3.RIGHT, "source": null})
+	print("[dodge-test] 冲刺结束后受击: 新见切数=%d（应不变） HP %.0f→%.0f（应掉血）" % [player.perfect_dodges() - n2, hp2, player.hp])
+	Input.action_release("dash")
 	get_tree().quit()
 
 func _run_slash_tests() -> void:
