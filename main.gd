@@ -39,6 +39,7 @@ var lock_target: EnemyBase3D = null
 var _lock_marker: Label3D
 var _cam_fov_punch := 0.0
 var _look_ahead := Vector3.ZERO
+var _execute_zoom_t := 0.0
 # ---- 叙事 / 剧情演出 ----
 var _chapter_layer: CanvasLayer
 var _chapter_title: Label
@@ -244,6 +245,10 @@ func _ready() -> void:
 	if "--test-lock" in args:
 		_setup_sandbox()
 		_run_lock_test()
+		return
+	if "--test-exec2" in args:
+		_setup_sandbox()
+		_run_exec2_test()
 		return
 	if _demo:
 		_setup_sandbox()
@@ -1157,7 +1162,12 @@ func _update_camera(delta: float) -> void:
 	_look_ahead = _look_ahead.lerp(flat_v * 0.09, clampf(delta * 3.0, 0.0, 1.0))
 	var target: Vector3 = player.global_position + Vector3(0, 1.25, 0) + _look_ahead
 	var cp := cos(cam_pitch)
-	var off := Vector3(sin(cam_yaw) * cp, -sin(cam_pitch), cos(cam_yaw) * cp) * cam_dist
+	# 处决时镜头推近
+	var dist_now: float = cam_dist
+	if _execute_zoom_t > 0.0:
+		_execute_zoom_t = maxf(0.0, _execute_zoom_t - delta)
+		dist_now = maxf(2.6, cam_dist - 1.6 * clampf(_execute_zoom_t / 0.55, 0.0, 1.0))
+	var off := Vector3(sin(cam_yaw) * cp, -sin(cam_pitch), cos(cam_yaw) * cp) * dist_now
 	var want := target + off
 	_cam_pos = _cam_pos.lerp(want, clampf(delta * 9.0, 0.0, 1.0))
 	camera.position = _cam_pos + _cam_shake
@@ -1217,7 +1227,11 @@ func _on_perfect_dodge() -> void:
 		_tutorial.notify("dodge")
 
 func _on_execute_landed(_p: Vector3) -> void:
-	_toast("处决！", 1.2)
+	_execute_zoom_t = 0.55
+	if player.execute_kills() > 0:
+		_toast("处决！连杀 ×%d" % player.execute_kills(), 1.4)
+	else:
+		_toast("处决！", 1.2)
 	if _tutorial != null:
 		_tutorial.notify("execute")
 
@@ -1243,7 +1257,7 @@ func _on_victory() -> void:
 	epi.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	epi.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	epi.text = "「刀断了，回声还在。\n——但这一次，走出来的影子，是完整的。」"
-	_mk(root, Vector2(250, 254), 13, Color(0.9, 0.94, 1.0)).text = "层数 %d   最高连击 %d   总命中 %d   单次最高伤害 %.0f" % [room_index, _best_combo, _hits, _max_dmg]
+	_mk(root, Vector2(250, 254), 13, Color(0.9, 0.94, 1.0)).text = "层数 %d   最高连击 %d   总命中 %d   单次最高伤害 %.0f   处决 %d" % [room_index, _best_combo, _hits, _max_dmg, player.execute_kills()]
 	var gs := _gear_summary()
 	if gs.size() > 0:
 		var gl := _mk(root, Vector2(220, 284), 11, Color(0.86, 0.9, 0.78))
@@ -1421,6 +1435,54 @@ func _run_move_test() -> void:
 ## Boss 新招式验证：AOE 预警圈结算 + 瞬移连突
 ## 新敌人「镜傀儡」+ 精英词条
 ## 锁定系统验证：锁敌 / 换目标 / 朝向 / 目标死亡自动解除
+## 处决 2.0：按目标最大生命百分比计算 + 击杀额外回血 + 连杀计数
+func _run_exec2_test() -> void:
+	await get_tree().process_frame
+	var d = dummies[0]
+	# 1) 小怪处决（max_hp 150）
+	_reset_dummy(d, Vector3(1.0, 0, 0), 150.0)
+	d.max_posture = 10.0
+	player.position = Vector3(0.0, 0, 0)
+	player.hp = 40.0
+	player.max_hp = 100.0
+	player.facing = Vector3.RIGHT
+	player.state = Player3D.State.FREE
+	d._enter_broken()
+	await get_tree().create_timer(0.1, true, false, true).timeout
+	var hp_before: float = d.hp
+	player._execute_cd = 0.0
+	var ok: bool = player._try_execute()
+	await get_tree().create_timer(0.2, true, false, true).timeout
+	print("[exec2-test] 目标 HP=150 处决成功=%s 伤害=%.0f（60+150×0.12=78 ×1.5 失衡 = 117） 玩家HP 40→%.0f" % [str(ok), hp_before - d.hp, player.hp])
+	# 2) Boss 级目标处决（max_hp 1500）
+	_reset_dummy(d, Vector3(1.0, 0, 0), 1500.0)
+	d.max_posture = 10.0
+	player.position = Vector3(0.0, 0, 0)
+	player.facing = Vector3.RIGHT
+	player.state = Player3D.State.FREE
+	player.hp = 40.0
+	d._enter_broken()
+	await get_tree().create_timer(0.1, true, false, true).timeout
+	var hp2: float = d.hp
+	player._execute_cd = 0.0
+	player._try_execute()
+	await get_tree().create_timer(0.2, true, false, true).timeout
+	print("[exec2-test] 目标 HP=1500 处决伤害=%.0f（60+1500×0.12=240 ×1.5 = 360）" % [hp2 - d.hp])
+	# 3) 击杀回血：把目标 HP 压到 1 再处决
+	d.hp = 1.0
+	d.broken_t = 0.0
+	d._enter_broken()
+	player.hp = 40.0
+	player.state = Player3D.State.FREE
+	player._execute_cd = 0.0
+	player.position = Vector3(0.0, 0, 0)
+	await get_tree().create_timer(0.1, true, false, true).timeout
+	var kills_before: int = player.execute_kills()
+	player._try_execute()
+	await get_tree().create_timer(0.2, true, false, true).timeout
+	print("[exec2-test] 处决击杀: 连杀 %d→%d 玩家HP 40→%.0f（+%.0f 回血 + 18 击杀奖励）" % [kills_before, player.execute_kills(), player.hp, player.execute_heal])
+	get_tree().quit()
+
 func _run_lock_test() -> void:
 	await get_tree().process_frame
 	for d in dummies:

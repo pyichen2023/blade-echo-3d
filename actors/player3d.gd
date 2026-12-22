@@ -27,6 +27,8 @@ const PARRY_WINDOW := 0.16
 const PARRY_COOLDOWN := 0.32
 const EXECUTE_RANGE := 2.6
 const EXECUTE_DAMAGE := 60.0
+const EXECUTE_HP_PCT := 0.12        # 处决额外按目标最大生命 12% 计算伤害（Boss 也疼）
+const EXECUTE_KILL_HEAL := 18.0     # 处决击杀额外回血
 const KNOCK := 0.5
 const STAMINA_START := 3.0        # 初始体力格数（祭坛可提升）
 const STAMINA_REGEN := 0.85       # 每秒恢复格数（约 1.2s 一格，和 2D 版一致）
@@ -117,6 +119,9 @@ var charge_speed := 1.0       # 蓄力速度倍率
 var parry_shock := 0.0        # 弹反冲击波（削韧值，0=无）
 var upgrade_stacks := {}      # {id: 层数}
 var combo := 0                # 当前连击（用于连击之势）
+var _execute_kills := 0
+var _execute_bonus_heal := 0.0
+var _last_execute_dmg := 0.0
 var _combo_decay := 0.0
 # ---- 见切 / 反击 ----
 var _counter_t := 0.0
@@ -1014,11 +1019,38 @@ func _try_execute() -> bool:
 	Juice.punch_zoom(0.09)
 	Fx.ring(best.global_position, 4.6, Color(1.0, 0.92, 0.55), 0.42, 0.18)
 	Fx.slash(global_position, facing, 200.0, 2.6, true)
-	best.take_execute(self, EXECUTE_DAMAGE * execute_mult)
+	# 处决伤害 = 固定值 + 目标最大生命百分比，再乘处决倍率
+	var raw: float = (EXECUTE_DAMAGE + best.max_hp * EXECUTE_HP_PCT) * execute_mult
+	_last_execute_dmg = raw
+	var hp_before: float = best.hp
+	best.take_execute(self, raw)
+	var killed: bool = (not is_instance_valid(best)) or best.dead or best.hp <= 0.0
+	# 处决演出：观众席上多来几下血溅与冲击
+	Fx.spark(best.global_position + Vector3(0, 1.0, 0), facing, true)
+	Fx.spark(best.global_position + Vector3(0, 0.7, 0), -facing, false)
+	Fx.ring(global_position, 3.0, Color(1.0, 0.95, 0.75), 0.3, 0.14)
+	Fx.afterimage(global_position, Color(1.0, 0.95, 0.8))
 	hp = minf(max_hp, hp + execute_heal)
+	if killed:
+		_execute_kills += 1
+		_execute_bonus_heal = EXECUTE_KILL_HEAL + 4.0 * float(_execute_kills - 1)
+		hp = minf(max_hp, hp + _execute_bonus_heal)
+		Juice.slowmo(0.24, 0.5)
+		Juice.hitstop(0.12)
+		Juice.add_trauma(0.45)
+		Fx.ring(best.global_position, 6.2, Color(1.0, 0.85, 0.45), 0.5, 0.22)
+		Audio.play("clear", 0.06, -6.0)
 	Events.player_hp_changed.emit(hp, max_hp)
 	Events.execute_landed.emit(best.global_position)
+	if "--dbg" in OS.get_cmdline_user_args():
+		print("[dbg] execute dmg=%.1f killed=%s hp_before=%.1f" % [raw, str(killed), hp_before])
 	return true
+
+func execute_kills() -> int:
+	return _execute_kills
+
+func last_execute_damage() -> float:
+	return _last_execute_dmg
 
 ## ---------- 受击 ----------
 
