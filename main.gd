@@ -34,6 +34,11 @@ var _upgrades_label: Label
 var _gear_label: Label
 var _gear := {}          # {slot: GearItem}
 var _gear_drops := 0
+# ---- 锁定 & 镜头 ----
+var lock_target: EnemyBase3D = null
+var _lock_marker: Label3D
+var _cam_fov_punch := 0.0
+var _look_ahead := Vector3.ZERO
 # ---- 叙事 / 剧情演出 ----
 var _chapter_layer: CanvasLayer
 var _chapter_title: Label
@@ -168,6 +173,8 @@ func _ready() -> void:
 	Events.victory.connect(_on_victory)
 	_on_player_hp_changed(player.hp, player.max_hp)
 
+	_build_lock_marker()
+
 	var args := OS.get_cmdline_user_args()
 	_demo = "--demo" in args
 	_shot = "--shot" in args
@@ -234,6 +241,10 @@ func _ready() -> void:
 		_setup_sandbox()
 		_run_elite_test()
 		return
+	if "--test-lock" in args:
+		_setup_sandbox()
+		_run_lock_test()
+		return
 	if _demo:
 		_setup_sandbox()
 		player.position = Vector3(-1.2, 0, 0)
@@ -266,6 +277,51 @@ func _unhandled_input(event: InputEvent) -> void:
 			cam_dist = clampf(cam_dist - 0.5, 3.6, 10.0)
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			cam_dist = clampf(cam_dist + 0.5, 3.6, 10.0)
+
+func _build_lock_marker() -> void:
+	_lock_marker = Label3D.new()
+	_lock_marker.text = "◎"
+	_lock_marker.font_size = 96
+	_lock_marker.pixel_size = 0.006
+	_lock_marker.outline_size = 18
+	_lock_marker.modulate = Color(1.0, 0.88, 0.4)
+	_lock_marker.outline_modulate = Color(0, 0, 0, 0.85)
+	_lock_marker.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_lock_marker.no_depth_test = true
+	_lock_marker.visible = false
+	add_child(_lock_marker)
+
+## 锁定 / 换目标（Q 键）：锁最近的敌人，再按一次切换下一个，没有目标则解除
+func _toggle_lock() -> void:
+	var list: Array = []
+	for e in get_tree().get_nodes_in_group("enemy"):
+		if e is EnemyBase3D and not (e as EnemyBase3D).dead:
+			list.append(e)
+	if list.is_empty():
+		lock_target = null
+		return
+	# 按距离排序
+	list.sort_custom(func(a, b):
+		return player.global_position.distance_to(a.global_position) < player.global_position.distance_to(b.global_position))
+	if lock_target == null or not is_instance_valid(lock_target) or lock_target.dead:
+		lock_target = list[0]
+	else:
+		var idx := list.find(lock_target)
+		lock_target = list[(idx + 1) % list.size()] if idx >= 0 else list[0]
+	Audio.play("chime", 0.08, -8.0)
+	_toast("锁定：%s" % ("精英·" + lock_target.elite_name if lock_target.elite else "目标"), 1.0)
+
+func _update_lock() -> void:
+	if lock_target != null and (not is_instance_valid(lock_target) or lock_target.dead):
+		lock_target = null
+	player.lock_target = lock_target
+	if _lock_marker == null:
+		return
+	if lock_target == null:
+		_lock_marker.visible = false
+		return
+	_lock_marker.visible = true
+	_lock_marker.position = lock_target.global_position + Vector3(0, lock_target.body_height + 0.75 + 0.1 * sin(_timer * 6.0), 0)
 
 func _load_font() -> Font:
 	if FileAccess.file_exists(FONT_PATH):
@@ -302,7 +358,7 @@ func _build_hud() -> void:
 	_combo_label = _mk(root, Vector2(16, 74), 15, Color(1.0, 0.86, 0.35))
 	_toast_label = _mk(root, Vector2(330, 96), 15, Color(1.0, 0.9, 0.45))
 	_hint_label = _mk(root, Vector2(16, 508), 10, Color(1, 1, 1, 0.55))
-	_hint_label.text = "WASD移动  滑动鼠标=转视角  滚轮缩放  V=固定镜头  Esc=释放鼠标  左键/J轻击  右键/K重击(↑上挑 ↓下劈 ←→突刺 原地回旋斩)  L弹幕  M弹反  E处决  空格=闪避(瞬间)/按住蓄力斩(耗1格体力)  C/F跳跃  Tab帮助"
+	_hint_label.text = "WASD移动  滑动鼠标=转视角  滚轮缩放  V=固定镜头  Esc=释放鼠标  左键/J轻击  右键/K重击(↑上挑 ↓下劈 ←→突刺 原地回旋斩)  L弹幕  M弹反  E处决  Q锁定  空格=闪避(瞬间)/按住蓄力斩(耗1格体力)  C/F跳跃  Tab帮助"
 
 	_hurt_flash = ColorRect.new()
 	_hurt_flash.color = Color(1.0, 0.15, 0.2, 0.0)
@@ -1018,6 +1074,9 @@ func _process(delta: float) -> void:
 	_hurt_flash_t = maxf(0.0, _hurt_flash_t - delta)
 	_hurt_flash.color.a = 0.32 * clampf(_hurt_flash_t / 0.35, 0.0, 1.0)
 	_update_mouse_mode()
+	if Input.is_action_just_pressed("ultimate"):
+		_toggle_lock()
+	_update_lock()
 	# V 切换镜头模式
 	if Input.is_key_pressed(KEY_V) and not _v_was_down:
 		_cam_fixed = not _cam_fixed
@@ -1086,15 +1145,28 @@ func _update_camera(delta: float) -> void:
 		camera.look_at(Vector3(player.global_position.x, player.global_position.y + 0.7, player.global_position.z), Vector3.UP)
 		camera.fov = 50.0
 		return
-	# 越肩跟随：镜头绕角色旋转（鼠标右键拖动），无 FOV 变化
-	var target: Vector3 = player.global_position + Vector3(0, 1.25, 0)
+	# 锁定：镜头自动绕到「玩家背后 → 目标」的方向
+	if lock_target != null and is_instance_valid(lock_target) and not lock_target.dead:
+		var to_t: Vector3 = lock_target.global_position - player.global_position
+		to_t.y = 0.0
+		if to_t.length() > 0.3:
+			var want_yaw := atan2(-to_t.x, -to_t.z)
+			cam_yaw = lerp_angle(cam_yaw, want_yaw, clampf(delta * 2.6, 0.0, 1.0))
+	# 越肩跟随：镜头绕角色旋转（鼠标滑动转视角），带速度前瞻与打击 FOV punch
+	var flat_v := Vector3(player.velocity.x, 0.0, player.velocity.z)
+	_look_ahead = _look_ahead.lerp(flat_v * 0.09, clampf(delta * 3.0, 0.0, 1.0))
+	var target: Vector3 = player.global_position + Vector3(0, 1.25, 0) + _look_ahead
 	var cp := cos(cam_pitch)
 	var off := Vector3(sin(cam_yaw) * cp, -sin(cam_pitch), cos(cam_yaw) * cp) * cam_dist
 	var want := target + off
 	_cam_pos = _cam_pos.lerp(want, clampf(delta * 9.0, 0.0, 1.0))
 	camera.position = _cam_pos + _cam_shake
 	camera.look_at(target + _cam_shake * 0.5, Vector3.UP)
-	camera.fov = 62.0
+	# 打击时瞬间收一下 FOV（punch），再慢慢弹回
+	_cam_fov_punch = maxf(0.0, _cam_fov_punch - delta * 3.2)
+	var punch := Juice.get_zoom_punch()
+	_cam_fov_punch = maxf(_cam_fov_punch, punch * 6.0)
+	camera.fov = 62.0 - _cam_fov_punch
 
 # ==================== 事件 ====================
 
@@ -1348,6 +1420,50 @@ func _run_move_test() -> void:
 ## 数值平衡表：每层的敌人总血量 vs 玩家 DPS / 生存时间（用来判断曲线是否陡峭）
 ## Boss 新招式验证：AOE 预警圈结算 + 瞬移连突
 ## 新敌人「镜傀儡」+ 精英词条
+## 锁定系统验证：锁敌 / 换目标 / 朝向 / 目标死亡自动解除
+func _run_lock_test() -> void:
+	await get_tree().process_frame
+	for d in dummies:
+		d.queue_free()
+	dummies.clear()
+	player.global_position = Vector3(0, 0, 0)
+	player.facing = Vector3(0, 0, 1)
+	cam_yaw = 0.0
+	var a := Dummy3D.new()
+	a.position = Vector3(2.5, 0, 0)
+	add_child(a)
+	var b := Dummy3D.new()
+	b.position = Vector3(-3.0, 0, 2.0)
+	add_child(b)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	# 1) 第一次按 Q → 锁最近的
+	_toggle_lock()
+	var first: EnemyBase3D = lock_target
+	print("[lock-test] 按 Q 锁定=%s 位置=%s（应锁最近的 (2.5,0,0)）" % [str(first != null), str(first.global_position if first else Vector3.ZERO)])
+	# 2) 再按一次 → 切换到另一个
+	_toggle_lock()
+	var second: EnemyBase3D = lock_target
+	print("[lock-test] 再按 Q 切换=%s（应与上一个不同：%s）" % [str(second != first), str(second != first)])
+	# 3) 锁定时玩家朝向应指向目标（即使按着侧向移动键）
+	Input.action_press("move_left")
+	await get_tree().create_timer(0.5, true, false, true).timeout
+	var to_t: Vector3 = second.global_position - player.global_position
+	to_t.y = 0.0
+	var dot: float = player.facing.normalized().dot(to_t.normalized()) if to_t.length() > 0.1 else 0.0
+	Input.action_release("move_left")
+	print("[lock-test] 锁定时朝向点积=%.2f（1.0=完全对准目标） 镜头 yaw=%.2f" % [dot, cam_yaw])
+	# 4) 镜头应向目标方向回正
+	var want_yaw := atan2(-to_t.x, -to_t.z)
+	print("[lock-test] 镜头回正误差=%.2f rad（应趋近 0）" % absf(angle_difference(cam_yaw, want_yaw)))
+	# 5) 目标死亡 → 自动解除
+	second._on_hurt({"damage": 9999.0, "knockback": 0.0, "hitstop": 0.0, "trauma": 0.0,
+		"dir": Vector3.RIGHT, "heavy": false, "source": null, "posture": 0.0, "stagger": 0.0})
+	await get_tree().physics_frame
+	_update_lock()
+	print("[lock-test] 目标死亡后 lock_target=%s（应为 null） 标记可见=%s" % [str(lock_target), str(_lock_marker.visible)])
+	get_tree().quit()
+
 func _run_elite_test() -> void:
 	await get_tree().process_frame
 	for d in dummies:

@@ -123,6 +123,7 @@ var _counter_t := 0.0
 var _perfect_dodge_cd := 0.0
 var _perfect_dodges := 0
 
+var lock_target: EnemyBase3D = null   # 主场景写入的锁定目标
 var hitbox: Hitbox3D
 var hurtbox: Hurtbox3D
 var _body: MeshInstance3D
@@ -412,12 +413,24 @@ func _aim_dir(move_dir: Vector3) -> Vector3:
 	var aim_pad := Input.get_vector("aim_left", "aim_right", "aim_up", "aim_down")
 	if aim_pad.length() > 0.2:
 		return (_cam_right() * aim_pad.x - _cam_fwd() * aim_pad.y).normalized()
+	# 锁定目标优先：朝向永远指着被锁的敌人（可以侧移绕圈）
+	if lock_target != null and is_instance_valid(lock_target) and not lock_target.dead:
+		var to_l: Vector3 = lock_target.global_position - global_position
+		to_l.y = 0.0
+		if to_l.length() > 0.05:
+			return to_l.normalized()
 	if move_dir != Vector3.ZERO:
 		return move_dir
 	return facing
 
 ## 软锁定：朝前方锥形范围内最近的敌人（攻击时自动转向，不用瞄）
 func _soft_target(range_max: float = SOFT_AIM_RANGE) -> EnemyBase3D:
+	# 锁定目标：范围放宽到 1.8 倍，且无视方向锥
+	if lock_target != null and is_instance_valid(lock_target) and not lock_target.dead:
+		var dl: float = Vector2(lock_target.global_position.x - global_position.x,
+			lock_target.global_position.z - global_position.z).length()
+		if dl <= range_max * 1.8:
+			return lock_target
 	if _heavy_dir_held():
 		return null
 	var best: EnemyBase3D = null
