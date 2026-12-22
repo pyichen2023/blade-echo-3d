@@ -9,6 +9,20 @@ const LOW_HP_RATIO := 0.32        # 血量低于 32% → 变胆怯：拉开距�
 const SQUAD_RING := 2.4           # 近战待机环半径（围住玩家的距离，要小于攻击距离）
 const SQUAD_RING_LOW := 5.2       # 残血时的躲避半径
 
+## 残响词条「碎镜」的全局修正（由主场景 / 玩家写入）
+static var break_dur_mult := 1.0
+static var broken_dmg_mult := 1.5
+
+## 重开一局时重置静态状态（静态变量不会随场景 reload 清空）
+static func reset_statics() -> void:
+	break_dur_mult = 1.0
+	broken_dmg_mult = 1.5
+	_attack_tokens = 0
+	_slot_phase = 0.0
+	_slot_assign = {}
+	_logged_anim = {}
+	_logged_models = {}
+
 ## 角色分工
 enum Role { MELEE, FLANKER, RANGED, ANCHOR, STATIC }
 
@@ -490,7 +504,7 @@ func _on_hurt(info: Dictionary) -> void:
 	var gmult := _guard_mult(info)
 	var dmg: float = float(info.damage) * gmult
 	if broken_t > 0.0:
-		dmg *= 1.5
+		dmg *= broken_dmg_mult
 	hp = maxf(0.0, hp - dmg)
 	flash_t = 0.075
 	_hit_anim_t = 0.25
@@ -516,7 +530,7 @@ func _enter_broken() -> void:
 	if dead or broken_t > 0.0:
 		return
 	Audio.play("break", 0.1)
-	broken_t = broken_time
+	broken_t = broken_time * break_dur_mult
 	posture = max_posture
 	stagger_t = 0.0
 	Fx.ring(global_position, body_radius + 2.4, Color(1.0, 0.85, 0.35), 0.35, 0.14)

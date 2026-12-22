@@ -24,6 +24,7 @@ var _toast_label: Label
 var _hint_label: Label
 var _move_name_label: Label
 var _counter_label: Label
+var _upgrades_label: Label
 var _stamina_bars: Array = []
 var _stamina_warn_t := 0.0
 var _chest: Chest3D
@@ -81,6 +82,7 @@ var _dmg_log: Array = []
 var _dir_pressed := {}
 
 func _ready() -> void:
+	EnemyBase3D.reset_statics()
 	_font = _load_font()
 	arena = Arena3D.new()
 	add_child(arena)
@@ -155,6 +157,10 @@ func _ready() -> void:
 	if "--test-dodge" in args:
 		_setup_sandbox()
 		_run_dodge_test()
+		return
+	if "--test-upgrades" in args:
+		_setup_sandbox()
+		_run_upgrade_test()
 		return
 	if _demo:
 		_setup_sandbox()
@@ -250,6 +256,9 @@ func _build_hud() -> void:
 
 	_move_name_label = _mk(root, Vector2(0, 0), 12, Color(1, 0.88, 0.45))
 	_counter_label = _mk(root, Vector2(16, 92), 12, Color(1.0, 0.92, 0.6))
+	_upgrades_label = _mk(root, Vector2(16, 440), 10, Color(0.68, 0.78, 0.92))
+	_upgrades_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_upgrades_label.size = Vector2(300, 60)
 
 func _mk(parent: Control, pos: Vector2, size: int, color: Color) -> Label:
 	var l := Label.new()
@@ -410,19 +419,72 @@ func _toast(text: String, dur: float = 2.0) -> void:
 # ---------- 三选一强化 ----------
 
 const UPGRADES := [
-	{"id": "sharp", "name": "锋利之刃", "desc": "所有伤害 +25%"},
-	{"id": "press", "name": "压制打击", "desc": "削韧 +60%，硬直 +0.15s"},
-	{"id": "mirror", "name": "镜反", "desc": "弹反窗口 +50%，弹反回血 8"},
-	{"id": "swift", "name": "疾影", "desc": "冲刺无敌帧 +40%"},
-	{"id": "barrage", "name": "弹幕扩张", "desc": "弹幕 +2 发，伤害 +2"},
-	{"id": "exec", "name": "处决大师", "desc": "处决伤害 +50%，处决回血 +10"},
+	{"id": "sharp", "name": "锋利之刃", "rarity": "common", "max": 5, "desc": "所有伤害 +20%"},
+	{"id": "press", "name": "压制打击", "rarity": "common", "max": 4, "desc": "削韧 +50%，硬直 +0.12s"},
+	{"id": "mirror", "name": "镜反", "rarity": "common", "max": 3, "desc": "弹反窗口 +40%，弹反回血 8"},
+	{"id": "swift", "name": "影步", "rarity": "common", "max": 3, "desc": "闪避无敌帧 +25%，见切反击 +30%"},
+	{"id": "wind", "name": "疾风腿", "rarity": "common", "max": 3, "desc": "移速 +10%，体力回复 +25%"},
+	{"id": "barrage", "name": "弹幕扩张", "rarity": "common", "max": 3, "desc": "弹幕 +2 发，伤害 +2"},
+	{"id": "vital", "name": "铁骨", "rarity": "common", "max": 5, "desc": "最大生命 +20，并回复 20 HP"},
+	{"id": "crit", "name": "断罪之眼", "rarity": "rare", "max": 4, "desc": "暴击率 +12%（暴击 ×2 伤害）"},
+	{"id": "blood", "name": "饮血", "rarity": "rare", "max": 4, "desc": "造成伤害的 6% 转为生命"},
+	{"id": "combo", "name": "连击之势", "rarity": "rare", "max": 4, "desc": "连击每段 +4% 伤害（封顶 +40%）"},
+	{"id": "exec", "name": "处决大师", "rarity": "rare", "max": 3, "desc": "处决伤害 +40%，处决回血 +10"},
+	{"id": "armor", "name": "石肤", "rarity": "rare", "max": 3, "desc": "受到伤害 -12%"},
+	{"id": "charge", "name": "蓄势", "rarity": "rare", "max": 3, "desc": "重击 / 蓄力斩蓄力速度 +30%"},
+	{"id": "shock", "name": "镜返冲击", "rarity": "epic", "max": 3, "desc": "弹反时对 4m 内敌人造成伤害与 25 削韧"},
+	{"id": "break", "name": "碎镜", "rarity": "epic", "max": 2, "desc": "失衡时间 +40%，失衡受伤 +15%"},
 ]
+
+const RARITY_COLOR := {
+	"common": Color(0.72, 0.86, 0.95),
+	"rare": Color(0.55, 0.85, 1.0),
+	"epic": Color(1.0, 0.80, 0.35),
+}
+const RARITY_NAME := {"common": "普通", "rare": "稀有", "epic": "史诗"}
+const RARITY_WEIGHT := {"common": 1.0, "rare": 0.55, "epic": 0.26}
+
+func _upgrade_def(id: String) -> Dictionary:
+	for u in UPGRADES:
+		if u.id == id:
+			return u
+	return {}
+
+func _upgrade_stack(id: String) -> int:
+	return int(player.upgrade_stacks.get(id, 0))
+
+## 按稀有度权重抽 3 张（已满层的词条不再出现）
+func _roll_upgrade_cards(n: int = 3) -> Array:
+	var pool: Array = []
+	for u in UPGRADES:
+		if _upgrade_stack(u.id) >= int(u.max):
+			continue
+		var w: float = float(RARITY_WEIGHT[u.rarity])
+		pool.append({"id": u.id, "w": w})
+	var picked: Array = []
+	while picked.size() < n and not pool.is_empty():
+		var total := 0.0
+		for p in pool:
+			total += float(p.w)
+		var r := randf() * total
+		var idx := 0
+		for i in pool.size():
+			r -= float(pool[i].w)
+			if r <= 0.0:
+				idx = i
+				break
+		var id: String = pool[idx].id
+		pool.remove_at(idx)
+		var def := _upgrade_def(id)
+		picked.append({
+			"id": id, "name": def.name, "desc": def.desc, "rarity": def.rarity,
+			"max": def.max, "stack": _upgrade_stack(id),
+		})
+	return picked
 
 func _show_upgrades() -> void:
 	_pending_upgrade = true
-	var picks: Array = UPGRADES.duplicate()
-	picks.shuffle()
-	_upgrade_cards = picks.slice(0, 3)
+	_upgrade_cards = _roll_upgrade_cards(3)
 	_upgrade_layer = CanvasLayer.new()
 	_upgrade_layer.layer = 10
 	add_child(_upgrade_layer)
@@ -433,44 +495,92 @@ func _show_upgrades() -> void:
 	dim.color = Color(0, 0, 0, 0.62)
 	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
 	root.add_child(dim)
-	var title := _mk(root, Vector2(300, 120), 18, Color(1, 0.92, 0.5))
+	var title := _mk(root, Vector2(280, 108), 18, Color(1, 0.92, 0.5))
 	title.text = "选择一项残响强化（按 1 / 2 / 3）"
+	var owned := _owned_upgrade_text()
+	if owned != "":
+		var ol := _mk(root, Vector2(40, 396), 11, Color(0.7, 0.78, 0.9))
+		ol.text = "已获得：" + owned
+		ol.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		ol.size = Vector2(800, 60)
 	for i in _upgrade_cards.size():
 		var c: Dictionary = _upgrade_cards[i]
-		var x := 70.0 + float(i) * 290.0
+		var col: Color = RARITY_COLOR.get(c.rarity, Color(0.7, 0.8, 0.9))
+		var x := 62.0 + float(i) * 260.0
 		var bg := ColorRect.new()
-		bg.position = Vector2(x, 180)
-		bg.size = Vector2(260, 130)
+		bg.position = Vector2(x, 168)
+		bg.size = Vector2(236, 168)
 		bg.color = Color(0.09, 0.1, 0.16, 0.95)
 		root.add_child(bg)
 		var border := ColorRect.new()
-		border.position = Vector2(x, 180)
-		border.size = Vector2(260, 3)
-		border.color = Color(0.55, 0.9, 1.0, 0.9)
+		border.position = Vector2(x, 168)
+		border.size = Vector2(236, 4)
+		border.color = col
 		root.add_child(border)
-		_mk(root, Vector2(x + 16, 196), 14, Color(1, 0.9, 0.5)).text = "[%d] %s" % [i + 1, c.name]
-		var d := _mk(root, Vector2(x + 16, 230), 12, Color(0.85, 0.9, 1.0))
+		var side := ColorRect.new()
+		side.position = Vector2(x, 168)
+		side.size = Vector2(3, 168)
+		side.color = Color(col.r, col.g, col.b, 0.7)
+		root.add_child(side)
+		_mk(root, Vector2(x + 14, 178), 10, col).text = "[%s]  %d / %d 层" % [RARITY_NAME.get(c.rarity, "?"), int(c.stack) + 1, int(c.max)]
+		_mk(root, Vector2(x + 14, 198), 14, Color(1, 0.93, 0.62)).text = "[%d] %s" % [i + 1, c.name]
+		var d := _mk(root, Vector2(x + 14, 228), 11, Color(0.85, 0.9, 1.0))
 		d.text = c.desc
 		d.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		d.custom_minimum_size = Vector2(230, 0)
-		d.size = Vector2(230, 70)
+		d.custom_minimum_size = Vector2(208, 0)
+		d.size = Vector2(208, 96)
+		if int(c.stack) > 0:
+			_mk(root, Vector2(x + 14, 316), 10, Color(0.6, 1.0, 0.75)).text = "已持有 %d 层" % int(c.stack)
+
+func _refresh_upgrade_hud() -> void:
+	if _upgrades_label == null:
+		return
+	var owned := _owned_upgrade_text()
+	_upgrades_label.text = ("残响：" + owned) if owned != "" else ""
+
+func _owned_upgrade_text() -> String:
+	var parts: Array = []
+	for u in UPGRADES:
+		var n := _upgrade_stack(u.id)
+		if n > 0:
+			parts.append("%s ×%d" % [u.name, n])
+	return "  ".join(parts)
 
 func _apply_upgrade(id: String) -> void:
+	player.upgrade_stacks[id] = _upgrade_stack(id) + 1
 	match id:
-		"sharp": player.dmg_mult += 0.25
+		"sharp": player.dmg_mult += 0.20
 		"press":
-			player.posture_mult += 0.6
-			player.stagger_bonus += 0.15
+			player.posture_mult += 0.5
+			player.stagger_bonus += 0.12
 		"mirror":
-			player.parry_bonus += Player3D.PARRY_WINDOW * 0.5
+			player.parry_bonus += Player3D.PARRY_WINDOW * 0.4
 			player.heal_on_parry += 8.0
-		"swift": player.dash_iframe_mult += 0.4
+		"swift":
+			player.dash_iframe_mult += 0.25
+			player.counter_bonus += 0.3
+		"wind":
+			player.move_mult += 0.10
+			player.stamina_regen_mult += 0.25
 		"barrage":
 			player.bullet_bonus += 2
 			player.bullet_dmg_bonus += 2.0
+		"vital":
+			player.max_hp += 20.0
+			player.hp = minf(player.max_hp, player.hp + 20.0)
+			Events.player_hp_changed.emit(player.hp, player.max_hp)
+		"crit": player.crit_chance += 0.12
+		"blood": player.lifesteal += 0.06
+		"combo": player.combo_dmg += 0.04
 		"exec":
-			player.execute_mult += 0.5
+			player.execute_mult += 0.40
 			player.execute_heal += 10.0
+		"armor": player.armor += 0.12
+		"charge": player.charge_speed += 0.30
+		"shock": player.parry_shock += 20.0
+		"break":
+			EnemyBase3D.break_dur_mult = minf(1.8, EnemyBase3D.break_dur_mult + 0.4)
+			EnemyBase3D.broken_dmg_mult = minf(1.8, EnemyBase3D.broken_dmg_mult + 0.15)
 
 func _choose_upgrade(idx: int) -> void:
 	if idx < 0 or idx >= _upgrade_cards.size():
@@ -480,7 +590,8 @@ func _choose_upgrade(idx: int) -> void:
 	Events.upgrade_chosen.emit(c.id)
 	if _tutorial != null:
 		_tutorial.notify("upgrade")
-	_toast("获得强化：%s" % c.name, 2.0)
+	_toast("获得强化：%s ×%d" % [c.name, _upgrade_stack(c.id)], 2.0)
+	_refresh_upgrade_hud()
 	if _upgrade_layer != null:
 		_upgrade_layer.queue_free()
 		_upgrade_layer = null
@@ -537,7 +648,7 @@ func _process(delta: float) -> void:
 		_move_name_label.text = txt
 		_move_name_label.position = Vector2(430, 430)
 	if _counter_label != null:
-		_counter_label.text = "见切 · 下一击 ×%.1f" % Player3D.COUNTER_MULT if player.counter_active() else ""
+		_counter_label.text = "见切 · 下一击 ×%.1f" % (Player3D.COUNTER_MULT + player.counter_bonus) if player.counter_active() else ""
 	if _shot and not _shot_done and _timer > 4.0:
 		_shot_done = true
 		var img := get_viewport().get_texture().get_image()
@@ -585,6 +696,7 @@ func _on_hit_landed(pos: Vector3, amount: float, heavy: bool, dir: Vector3) -> v
 	_hits += 1
 	_max_dmg = maxf(_max_dmg, amount)
 	_dmg_log.append(round(amount))
+	player.on_damage_dealt(amount)
 	_combo += 1
 	_combo_t = COMBO_TIMEOUT
 	_best_combo = maxi(_best_combo, _combo)
@@ -813,6 +925,36 @@ func _run_move_test() -> void:
 	print("[move-test] 冲刺：尝试 4 次 成功 %d 次（应 3），剩余体力 %.2f" % [ok_count, player.stamina])
 	await get_tree().create_timer(2.6, true, false, true).timeout
 	print("[move-test] 回满后体力=%.2f（上限 %.1f）" % [player.stamina, player.STAMINA_MAX])
+	get_tree().quit()
+
+func _run_upgrade_test() -> void:
+	await get_tree().process_frame
+	# 1) 每个词条都能加满，且加满后不再被抽到
+	var total_stacks := 0
+	for u in UPGRADES:
+		var caps: int = int(u.max)
+		for i in caps:
+			_apply_upgrade(u.id)
+		total_stacks += caps
+		if _upgrade_stack(u.id) != caps:
+			print("[upg-test] ✗ %s 层数异常=%d/%d" % [u.name, _upgrade_stack(u.id), caps])
+	print("[upg-test] 词条数=%d 总层数=%d（全部加满）" % [UPGRADES.size(), total_stacks])
+	var full_roll: Array = _roll_upgrade_cards(3)
+	print("[upg-test] 全满层后抽卡数=%d（应为 0）" % full_roll.size())
+	# 2) 数值确实生效
+	print("[upg-test] 加满后: dmg×%.2f 暴击%.0f%% 吸血%.0f%% 移速×%.2f 减伤%.0f%% 蓄力×%.2f 弹反冲击%.0f 失衡时长×%.1f 生命%.0f" % [
+		player.dmg_mult, player.crit_chance * 100.0, player.lifesteal * 100.0, player.move_mult,
+		player.armor * 100.0, player.charge_speed, player.parry_shock, EnemyBase3D.break_dur_mult, player.max_hp])
+	# 3) 减伤 / 吸血 / 连击增伤 实战验证
+	player.hp = 50.0
+	player._on_hurt({"damage": 20.0, "knockback": 0.0, "dir": Vector3.RIGHT, "source": null})
+	print("[upg-test] 减伤后 HP=%.1f（应对 20×(1-%.2f) 掉血）" % [player.hp, player.armor])
+	player._iframe_t = 0.0
+	player.hp = 50.0
+	player.on_damage_dealt(100.0)
+	print("[upg-test] 吸血后 HP=%.1f（+100×%.2f）" % [player.hp, player.lifesteal])
+	print("[upg-test] 连击增伤系数（combo=10）= %.2f（封顶 1.40）" % (1.0 + minf(player.combo_dmg * 10.0, 0.4)))
+	# 4) 新局：层数 / 静态修正需要手动重置（返回菜单时由 _start_room 之外处理）
 	get_tree().quit()
 
 func _run_dodge_test() -> void:

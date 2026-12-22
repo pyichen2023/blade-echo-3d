@@ -103,6 +103,20 @@ var bullet_dmg_bonus := 0.0
 var execute_mult := 1.0
 var execute_heal := 15.0
 var heal_on_parry := 0.0
+# ---- 残响成长词条 ----
+var crit_chance := 0.0        # 暴击率
+var crit_mult := 2.0          # 暴击倍率
+var lifesteal := 0.0          # 吸血（造成伤害的比例回血）
+var combo_dmg := 0.0          # 连击增伤（每连击 +x%，封顶 +40%）
+var move_mult := 1.0          # 移速倍率
+var stamina_regen_mult := 1.0 # 体力回复倍率
+var counter_bonus := 0.0      # 见切反击额外倍率
+var armor := 0.0              # 减伤率（0~0.6）
+var charge_speed := 1.0       # 蓄力速度倍率
+var parry_shock := 0.0        # 弹反冲击波（削韧值，0=无）
+var upgrade_stacks := {}      # {id: 层数}
+var combo := 0                # 当前连击（用于连击之势）
+var _combo_decay := 0.0
 # ---- 见切 / 反击 ----
 var _counter_t := 0.0
 var _perfect_dodge_cd := 0.0
@@ -451,7 +465,7 @@ func _tick(delta: float) -> void:
 	_land_t = maxf(0.0, _land_t - delta)
 	_stamina_delay = maxf(0.0, _stamina_delay - delta)
 	if _stamina_delay <= 0.0 and stamina < STAMINA_MAX:
-		stamina = minf(STAMINA_MAX, stamina + STAMINA_REGEN * delta)
+		stamina = minf(STAMINA_MAX, stamina + STAMINA_REGEN * stamina_regen_mult * delta)
 	if absf(stamina - _stamina_shown) > 0.02:
 		_stamina_shown = stamina
 		Events.player_stamina_changed.emit(stamina, STAMINA_MAX)
@@ -467,8 +481,12 @@ func _tick(delta: float) -> void:
 func _update_free(delta: float) -> void:
 	var dir := _move_dir()
 	facing = _aim_dir(dir)
+	if combo > 0:
+		_combo_decay = maxf(0.0, _combo_decay - delta)
+		if _combo_decay <= 0.0:
+			combo = 0
 	if dir != Vector3.ZERO:
-		velocity = velocity.move_toward(dir * SPEED, ACCEL * delta)
+		velocity = velocity.move_toward(dir * SPEED * move_mult, ACCEL * delta)
 	else:
 		velocity = velocity.move_toward(Vector3.ZERO, FRICTION * delta)
 	if _consume("jump") and not _airborne:
@@ -559,7 +577,7 @@ func _start_dash_charge() -> void:
 
 func _update_dash_charge(delta: float) -> void:
 	_state_t += delta
-	_dash_hold += delta
+	_dash_hold += delta * charge_speed
 	facing = _aim_dir(_move_dir())
 	velocity = velocity.move_toward(Vector3.ZERO, FRICTION * delta)
 	var pressing := Input.is_action_pressed("dash")
@@ -630,10 +648,15 @@ func _apply_mods(cfg: Dictionary) -> Dictionary:
 	var c := cfg.duplicate()
 	if c.has("damage"):
 		c["damage"] = float(c["damage"]) * dmg_mult
+		if combo_dmg > 0.0 and combo > 0:
+			c["damage"] = float(c["damage"]) * (1.0 + minf(combo_dmg * float(combo), 0.4))
 		if _counter_t > 0.0:
 			# 见切反击：下一击增伤，并消耗掉这个 buff
-			c["damage"] = float(c["damage"]) * COUNTER_MULT
+			c["damage"] = float(c["damage"]) * (COUNTER_MULT + counter_bonus)
 			counter_spent()
+		if crit_chance > 0.0 and randf() < crit_chance:
+			c["damage"] = float(c["damage"]) * crit_mult
+			c["crit"] = true
 	if c.has("posture"):
 		c["posture"] = float(c["posture"]) * posture_mult
 	else:
@@ -710,13 +733,13 @@ func _start_heavy_charge() -> void:
 
 func _update_heavy_charge(delta: float) -> void:
 	_state_t += delta
-	_charged = clampf(_state_t / HEAVY_MAX_CHARGE, 0.0, 1.0)
+	_charged = clampf(_state_t / (HEAVY_MAX_CHARGE / charge_speed), 0.0, 1.0)
 	facing = _aim_dir(_move_dir())
 	velocity = velocity.move_toward(Vector3.ZERO, FRICTION * delta)
 	if _consume("dash") and _dash_cd <= 0.0:
 		_try_dodge()
 		return
-	if not Input.is_action_pressed("heavy") or _state_t > HEAVY_MAX_CHARGE + 0.7:
+	if not Input.is_action_pressed("heavy") or _state_t > HEAVY_MAX_CHARGE / charge_speed + 0.7:
 		_start_heavy_release()
 
 func _resolve_heavy_kind() -> int:
@@ -876,6 +899,14 @@ func _perfect_dodge() -> void:
 func counter_spent() -> void:
 	_counter_t = 0.0
 
+## 主场景每次命中回调：算连击 / 吸血
+func on_damage_dealt(amount: float) -> void:
+	combo += 1
+	_combo_decay = 2.2
+	if lifesteal > 0.0 and hp < max_hp and amount > 0.0:
+		hp = minf(max_hp, hp + amount * lifesteal)
+		Events.player_hp_changed.emit(hp, max_hp)
+
 func counter_active() -> bool:
 	return _counter_t > 0.0
 
@@ -911,11 +942,28 @@ func _parry_success() -> void:
 	if heal_on_parry > 0.0 and hp < max_hp:
 		hp = minf(max_hp, hp + heal_on_parry)
 		Events.player_hp_changed.emit(hp, max_hp)
+	if parry_shock > 0.0:
+		_parry_shockwave()
 	if not Events.victory.is_connected(_on_victory):
 		Events.victory.connect(_on_victory)
 	if not Events.wave_changed.is_connected(_on_wave):
 		Events.wave_changed.connect(_on_wave)
 	Events.parry_success.emit()
+
+## 镜返冲击：弹反成功时震开周围敌人（伤害 + 削韧）
+func _parry_shockwave() -> void:
+	Fx.ring(global_position, 4.4, Color(0.85, 0.97, 1.0), 0.34, 0.16)
+	Juice.add_trauma(0.2)
+	for e in get_tree().get_nodes_in_group("enemy"):
+		if not (e is EnemyBase3D) or e.dead:
+			continue
+		var to: Vector3 = e.global_position - global_position
+		to.y = 0.0
+		if to.length() > 4.2:
+			continue
+		var d: Vector3 = to.normalized() if to.length() > 0.01 else facing
+		e._on_hurt({"damage": 8.0 * dmg_mult, "knockback": 70.0, "hitstop": 0.0, "trauma": 0.0,
+			"dir": d, "heavy": false, "source": self, "posture": parry_shock, "stagger": 0.3})
 
 ## ---------- 处决 ----------
 
@@ -975,7 +1023,7 @@ func _on_hurt(info: Dictionary) -> void:
 			src.on_parried()
 		_parry_success()
 		return
-	hp = maxf(0.0, hp - float(info.damage))
+	hp = maxf(0.0, hp - float(info.damage) * (1.0 - clampf(armor, 0.0, 0.6)))
 	Audio.play("hurt", 0.08)
 	_iframe_t = 0.85
 	Juice.hitstop(0.07)
