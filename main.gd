@@ -7,6 +7,12 @@ const DOOR_ZONE := Rect2(10.2, -2.2, 1.8, 4.4)   # XZ 平面上的光门区域
 const BOSS_ROOM := 5
 const FONT_PATH := "res://assets/fonts/ui.ttf"
 const COMBO_TIMEOUT := 2.2
+## 层数难度曲线：第 N 层敌人的生命 / 伤害倍率（下标 = 层数 - 1）
+const FLOOR_HP_SCALE := [1.0, 1.35, 1.75, 2.2]
+const FLOOR_DMG_SCALE := [1.0, 1.12, 1.25, 1.40]
+## 每次通关一层：生命上限 +12，回复 25% 最大生命（保证血量曲线跟得上）
+const FLOOR_MAXHP_GAIN := 12.0
+const FLOOR_HEAL_RATIO := 0.25
 const SPAWN_POINTS := [
 	Vector3(9.5, 0, -5.5), Vector3(9.5, 0, 5.5), Vector3(-9.5, 0, -5.5), Vector3(-9.5, 0, 5.5),
 	Vector3(0, 0, -6.2), Vector3(0, 0, 6.2), Vector3(-10.0, 0, 0), Vector3(9.0, 0, 0),
@@ -162,6 +168,9 @@ func _ready() -> void:
 		_setup_sandbox()
 		_run_upgrade_test()
 		return
+	if "--test-balance" in args:
+		_run_balance_test()
+		return
 	if _demo:
 		_setup_sandbox()
 		player.position = Vector3(-1.2, 0, 0)
@@ -282,6 +291,12 @@ func _start_room(n: int) -> void:
 	_boss_mode = false
 	player.global_position = Vector3(-9.5, 0, 0)
 	player.velocity = Vector3.ZERO
+	if n > 1 and n != BOSS_ROOM:
+		# 层间成长：生命上限 +12，回复 25% 最大生命
+		player.max_hp += FLOOR_MAXHP_GAIN
+		player.hp = minf(player.max_hp, player.hp + player.max_hp * FLOOR_HEAL_RATIO)
+		Events.player_hp_changed.emit(player.hp, player.max_hp)
+		_toast("休整：生命上限 +%d，回复 %d%% 生命" % [int(FLOOR_MAXHP_GAIN), int(FLOOR_HEAL_RATIO * 100.0)], 2.4)
 	if n == BOSS_ROOM:
 		_boss_mode = true
 		waves = []
@@ -291,6 +306,7 @@ func _start_room(n: int) -> void:
 		arena.clear_pillars()
 		var b := Boss3D.new()
 		b.position = Vector3(6.0, 0, 0)
+		b.dmg_mult = _floor_dmg_scale(BOSS_ROOM)
 		add_child(b)
 		_alive = 1
 		_update_room_label()
@@ -333,22 +349,39 @@ func _clear_room() -> void:
 		b.queue_free()
 	_alive = 0
 
+## 每层波次脚本：主题化（第1层教学混编 / 第2层盾阵 / 第3层远程压制 / 第4层精英混编）
+const FLOOR_WAVES := {
+	1: [["rusher", "rusher"], ["rusher", "shooter"], ["rusher", "rusher", "shooter"]],
+	2: [["rusher", "shield", "shooter"], ["shield", "rusher", "rusher"], ["shield", "shooter", "shooter", "rusher"]],
+	3: [["shooter", "shooter", "rusher", "rusher"], ["shield", "shield", "shooter"], ["rusher", "rusher", "rusher", "shooter", "shooter"]],
+	4: [["shield", "rusher", "rusher", "shooter"], ["shield", "shield", "shooter", "shooter"], ["rusher", "rusher", "shooter", "shooter", "shield"]],
+}
+
 func _build_waves(n: int) -> Array:
-	var pool: Array = ["rusher", "rusher", "shooter"]
-	if n >= 2:
-		pool = ["rusher", "shield", "shooter"]
-	if n >= 4:
-		pool = ["rusher", "rusher", "shield", "shooter", "shooter"]
-	var wave_count: int = 2 if n < 3 else 3
-	var res: Array = []
-	for w in wave_count:
-		var count: int = 2 + w + mini(n, 3)
-		count = mini(count, 5)
+	if FLOOR_WAVES.has(n):
+		var res: Array = []
+		for w in FLOOR_WAVES[n]:
+			res.append(w.duplicate())
+		return res
+	# 无尽模式（>4 层）：层数越高越肉越多
+	var res2: Array = []
+	var src: Array = FLOOR_WAVES[4]
+	for w in src:
 		var wave: Array = []
-		for i in count:
-			wave.append(pool[(i + w * 2 + n) % pool.size()])
-		res.append(wave)
-	return res
+		for k in w:
+			wave.append(k)
+		res2.append(wave)
+	return res2
+
+func _floor_hp_scale(n: int) -> float:
+	if n - 1 < FLOOR_HP_SCALE.size():
+		return float(FLOOR_HP_SCALE[n - 1])
+	return float(FLOOR_HP_SCALE[FLOOR_HP_SCALE.size() - 1]) * (1.0 + 0.22 * float(n - FLOOR_HP_SCALE.size()))
+
+func _floor_dmg_scale(n: int) -> float:
+	if n - 1 < FLOOR_DMG_SCALE.size():
+		return float(FLOOR_DMG_SCALE[n - 1])
+	return float(FLOOR_DMG_SCALE[FLOOR_DMG_SCALE.size() - 1]) * (1.0 + 0.15 * float(n - FLOOR_DMG_SCALE.size()))
 
 func _spawn_wave(i: int) -> void:
 	wave_index = i
@@ -365,7 +398,9 @@ func _spawn_wave(i: int) -> void:
 			continue
 		var p: Vector3 = pts[used % pts.size()]
 		e.position = p + Vector3(randf_range(-0.8, 0.8), 0, randf_range(-0.8, 0.8))
-		e.max_hp = e.max_hp * (1.0 + 0.12 * float(room_index - 1))
+		e.max_hp = round(e.max_hp * _floor_hp_scale(room_index))
+		e.hp = e.max_hp
+		e.dmg_mult = _floor_dmg_scale(room_index)
 		add_child(e)
 		_alive += 1
 		used += 1
@@ -925,6 +960,53 @@ func _run_move_test() -> void:
 	print("[move-test] 冲刺：尝试 4 次 成功 %d 次（应 3），剩余体力 %.2f" % [ok_count, player.stamina])
 	await get_tree().create_timer(2.6, true, false, true).timeout
 	print("[move-test] 回满后体力=%.2f（上限 %.1f）" % [player.stamina, player.STAMINA_MAX])
+	get_tree().quit()
+
+## 数值平衡表：每层的敌人总血量 vs 玩家 DPS / 生存时间（用来判断曲线是否陡峭）
+func _run_balance_test() -> void:
+	await get_tree().process_frame
+	# 玩家基础输出：4 段轻击循环
+	var cycle_t := 0.0
+	var cycle_dmg := 0.0
+	for a in Player3D.ATTACKS:
+		cycle_t += float(a.windup) + float(a.active) + float(a.recovery)
+		cycle_dmg += float(a.damage)
+	var light_dps: float = cycle_dmg / cycle_t
+	print("[bal] 轻击循环 %.0f 伤害 / %.2fs = %.1f DPS（无强化）" % [cycle_dmg, cycle_t, light_dps])
+	# 敌人基准 DPS（一次完整出手周期）
+	var enemy_dps := {
+		"rusher": 12.0 / (0.5 + 0.2 + 0.55),
+		"shield": 15.0 / (0.6 + 0.22 + 0.32),
+		"shooter": 8.0 * 0.6 / 1.9,      # 三连扇形，平均算 60% 命中
+	}
+	var enemy_hp := {"rusher": 55.0, "shield": 110.0, "shooter": 48.0}
+	print("[bal] 层 | 波数 | 敌人数 | 总血量 | 平均DPS(×2出手上限) | 玩家DPS(含成长) | 清场TTK | 玩家EHP | 能扛秒数")
+	for n in [1, 2, 3, 4, 5]:
+		if n == BOSS_ROOM:
+			var boss_dps := 14.0 * _floor_dmg_scale(n)
+			var p_dps_b: float = light_dps * (1.0 + 0.20 * 4.0) * 1.25
+			var php_b: float = 100.0 + FLOOR_MAXHP_GAIN * 4.0
+			print("[bal] %d层(Boss) | 1 | 1 | %.0f | %.1f | %.1f | %.1fs | %.0f | %.1fs" % [
+				n, 1500.0, boss_dps, p_dps_b, 1500.0 / p_dps_b, php_b * 1.48, php_b * 1.48 / boss_dps])
+			continue
+		var waves_list: Array = _build_waves(n)
+		var total_hp := 0.0
+		var total_dps := 0.0
+		var count := 0
+		var hs := _floor_hp_scale(n)
+		var ds := _floor_dmg_scale(n)
+		for wave in waves_list:
+			for k in wave:
+				total_hp += float(enemy_hp[k]) * hs
+				total_dps += float(enemy_dps[k]) * ds
+				count += 1
+		# 同时出手上限 2 人：总输出按 2/人数 折算
+		var active_dps: float = total_dps * minf(1.0, 2.0 / maxf(1.0, float(count)))
+		var p_dps: float = light_dps * (1.0 + 0.20 * float(n - 1)) * 1.25   # 粗估强化 + 技巧 25%
+		var player_hp: float = 100.0 + FLOOR_MAXHP_GAIN * float(n - 1)
+		var player_ehp: float = player_hp * (1.0 + 0.12 * float(n - 1))
+		print("[bal] %d层 | %d | %d | %.0f | %.1f | %.1f | %.1fs | %.0f | %.1fs" % [
+			n, waves_list.size(), count, total_hp, active_dps, p_dps, total_hp / p_dps, player_ehp, player_ehp / active_dps])
 	get_tree().quit()
 
 func _run_upgrade_test() -> void:

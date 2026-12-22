@@ -92,7 +92,7 @@ func _ai(delta: float) -> void:
 				ai = AiState.LUNGE
 				_ai_t = 0.0
 				hitbox.prepare({
-					"damage": hit_damage, "knockback": 42.0, "hitstop": 0.06, "trauma": 0.28,
+					"damage": hit_damage * dmg_mult, "knockback": 42.0, "hitstop": 0.06, "trauma": 0.28,
 					"reach": 0.0, "radius": 0.85, "heavy": false, "posture": 0.0, "stagger": 0.0,
 				}, _dir, self)
 				hitbox.position = Vector3(0, 0.5, 0)

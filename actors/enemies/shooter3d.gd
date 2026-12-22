@@ -90,7 +90,7 @@ func _fire_fan() -> void:
 		var dir := _aim.rotated(Vector3.UP, -k * spread * float(fan_count - 1))
 		var b := Bullet3D.new()
 		b.setup(dir, bullet_speed, {
-			"damage": bullet_damage, "knockback": 26.0, "hitstop": 0.02, "trauma": 0.05,
+			"damage": bullet_damage * dmg_mult, "knockback": 26.0, "hitstop": 0.02, "trauma": 0.05,
 			"life": 3.6, "radius": 0.20, "color": Color(1.0, 0.42, 0.26), "from_player": false,
 			"arrow": true,
 		})

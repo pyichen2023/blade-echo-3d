@@ -120,7 +120,7 @@ func _ai(delta: float) -> void:
 		if not _swing_done and _t <= windup_time + 0.12:
 			_swing_done = true
 			hitbox.prepare({
-				"damage": hit_damage, "knockback": 60.0, "hitstop": 0.07, "trauma": 0.3,
+				"damage": hit_damage * dmg_mult, "knockback": 60.0, "hitstop": 0.07, "trauma": 0.3,
 				"reach": 1.3, "radius": 1.2, "heavy": true, "posture": 0.0, "stagger": 0.0,
 			}, _face, self)
 			hitbox.activate()

@@ -21,7 +21,7 @@ var _core: MeshInstance3D
 var _core_mat: StandardMaterial3D
 
 func _init() -> void:
-	max_hp = 900.0
+	max_hp = 1500.0
 	max_posture = 220.0
 	posture_regen = 9.0
 	body_radius = 0.95
@@ -123,7 +123,7 @@ func _ai(delta: float) -> void:
 				_act_t = 0.0
 				_dash_dir = _dir
 				_hitbox.prepare({
-					"damage": 18.0 + 6.0 * float(phase - 1), "knockback": 70.0, "hitstop": 0.08,
+					"damage": (18.0 + 6.0 * float(phase - 1)) * dmg_mult, "knockback": 70.0, "hitstop": 0.08,
 					"trauma": 0.35, "reach": 0.0, "radius": 1.7, "heavy": true,
 					"posture": 0.0, "stagger": 0.0,
 				}, _dash_dir, self)
@@ -213,14 +213,14 @@ func _fire_fan(count: int, spread_deg: float, speed: float) -> void:
 	for i in count:
 		var k := 0.0 if count == 1 else float(i) / float(count - 1) - 0.5
 		var dir := _dir.rotated(Vector3.UP, -k * spread * float(count - 1))
-		_spawn_bullet(dir, speed, 11.0, Color(0.85, 0.6, 1.0))
+		_spawn_bullet(dir, speed, 11.0 * dmg_mult, Color(0.85, 0.6, 1.0))
 
 func _fire_ring(count: int) -> void:
 	Audio.play("shoot", 0.15, -9.0)
 	var base := _spin * 1.7
 	for i in count:
 		var ang := base + TAU * float(i) / float(count)
-		_spawn_bullet(Vector3(cos(ang), 0.0, sin(ang)), 4.8 + 0.6 * float(phase), 9.0, Color(1.0, 0.72, 0.9))
+		_spawn_bullet(Vector3(cos(ang), 0.0, sin(ang)), 4.8 + 0.6 * float(phase), 9.0 * dmg_mult, Color(1.0, 0.72, 0.9))
 
 func _spawn_bullet(dir: Vector3, speed: float, dmg: float, col: Color) -> void:
 	var b := Bullet3D.new()
