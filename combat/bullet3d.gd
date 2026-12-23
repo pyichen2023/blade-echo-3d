@@ -62,6 +62,9 @@ func setup(dir: Vector3, speed: float, cfg: Dictionary) -> void:
 	_mat.emission_energy_multiplier = 1.6
 	_mi.material_override = _mat
 	add_child(_mi)
+	# 沿飞行方向拉长做拖尾（省掉粒子开销）
+	_mi.scale = Vector3(0.7, 0.7, 2.4)
+	_mi.rotation.y = atan2(d.x, d.z)
 	position.y = ArenaTerrain.height_at(position.x, position.z) + HIT_HEIGHT
 	if bool(cfg.get("arrow", false)):
 		_mi.visible = false          # 箭矢不用发光球

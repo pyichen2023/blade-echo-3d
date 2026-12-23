@@ -1,7 +1,7 @@
 extends Node
 ## 全局信号总线
 
-signal hit_landed(pos: Vector2, amount: float, heavy: bool, dir: Vector2)
+signal hit_landed(pos: Vector2, amount: float, heavy: bool, dir: Vector2, crit: bool)
 signal enemy_died(pos: Vector2, reward: int, enemy: Node)
 signal combo_changed(count: int)
 signal player_hp_changed(hp: float, max_hp: float)

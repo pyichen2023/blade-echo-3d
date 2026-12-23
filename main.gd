@@ -95,6 +95,7 @@ var _boss_delay := 1.0
 var _combo_frame: ColorRect
 var _hurt_flash: ColorRect
 var _hurt_flash_t := 0.0
+var _vignette: ColorRect
 var _tutorial: Tutorial
 var _gate: MeshInstance3D
 var _gate_mat: StandardMaterial3D
@@ -425,6 +426,11 @@ func _build_hud() -> void:
 	_hint_label = _mk(root, Vector2(16, 508), 10, Color(1, 1, 1, 0.55))
 	_hint_label.text = "WASD移动  滑动鼠标=转视角  滚轮缩放  V=固定镜头  Esc=释放鼠标  左键/J轻击  右键/K重击(↑上挑 ↓下劈 ←→突刺 原地回旋斩)  L弹幕  M弹反  E处决  Q锁定  空格=闪避(瞬间)/按住蓄力斩(耗1格体力)  C/F跳跃  Tab帮助"
 
+	_vignette = ColorRect.new()
+	_vignette.color = Color(0.5, 0.02, 0.05, 0.0)
+	_vignette.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_vignette.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(_vignette)
 	_hurt_flash = ColorRect.new()
 	_hurt_flash.color = Color(1.0, 0.15, 0.2, 0.0)
 	_hurt_flash.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -1307,6 +1313,13 @@ func _process(delta: float) -> void:
 	_hurt_flash.color.a = 0.32 * clampf(_hurt_flash_t / 0.35, 0.0, 1.0)
 	_update_hp_bars(delta)
 	_update_boss_bar(delta)
+	# 残血时屏幕边缘脉动（低血警告）
+	if _vignette != null:
+		var hp_ratio: float = clampf(player.hp / maxf(1.0, player.max_hp), 0.0, 1.0)
+		var danger: float = clampf((0.32 - hp_ratio) / 0.32, 0.0, 1.0)
+		var pulse := 0.5 + 0.5 * sin(_timer * (4.0 + 4.0 * danger))
+		_vignette.color.a = danger * (0.10 + 0.14 * pulse)
+		_vignette.color = Color(0.6, 0.03, 0.06)
 	_update_mouse_mode()
 	if Input.is_action_just_pressed("ultimate"):
 		_toggle_lock()
@@ -1411,16 +1424,19 @@ func _update_camera(delta: float) -> void:
 
 # ==================== 事件 ====================
 
-func _on_hit_landed(pos: Vector3, amount: float, heavy: bool, dir: Vector3) -> void:
+func _on_hit_landed(pos: Vector3, amount: float, heavy: bool, dir: Vector3, crit: bool = false) -> void:
 	_hits += 1
 	_max_dmg = maxf(_max_dmg, amount)
 	_dmg_log.append(round(amount))
 	player.on_damage_dealt(amount)
+	if crit:
+		Audio.play("crit", 0.06, -2.0)
+		Juice.punch_zoom(0.035)
 	_combo += 1
 	_combo_t = COMBO_TIMEOUT
 	_best_combo = maxi(_best_combo, _combo)
-	Fx.damage_number(pos, amount, heavy)
-	Fx.spark(pos, dir, heavy)
+	Fx.damage_number(pos, amount, heavy, crit)
+	Fx.spark(pos, dir, heavy or crit)
 	if _combo >= 2:
 		var rt := _combo_rating(_combo)
 		if rt[0] != "":

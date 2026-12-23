@@ -17,9 +17,12 @@ func _t3() -> Node3D:
 		return root3d
 	return get_tree().current_scene as Node3D
 
-func slash(pos: Vector3, dir: Vector3, _arc_deg: float, radius: float, heavy: bool) -> void:
+func slash(pos: Vector3, dir: Vector3, _arc_deg: float, radius: float, heavy: bool, color: Color = Color(0, 0, 0, 0)) -> void:
 	var n := Slash3D.new()
 	n.setup(dir, radius, heavy)
+	if color.a > 0.0:
+		n._color = color
+		n._mat.albedo_color = color
 	n.position = pos
 	_t3().add_child(n)
 
@@ -43,9 +46,11 @@ func spark(pos: Vector3, dir: Vector3, heavy: bool) -> void:
 	n.position = pos
 	_t3().add_child(n)
 
-func damage_number(pos: Vector3, amount: float, heavy: bool) -> void:
+func damage_number(pos: Vector3, amount: float, heavy: bool, crit: bool = false) -> void:
 	var n := Damage3D.new()
-	n.setup(amount, heavy)
+	n.setup(amount, heavy, crit)
+	if crit:
+		n.position = pos + Vector3(0, 0.75, 0)
 	n.position = pos + Vector3(randf_range(-0.25, 0.25), 0.3, randf_range(-0.25, 0.25))
 	_t3().add_child(n)
 

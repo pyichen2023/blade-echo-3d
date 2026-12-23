@@ -549,7 +549,7 @@ func _on_hurt(info: Dictionary) -> void:
 	if st > 0.0 and broken_t <= 0.0:
 		stagger_t = maxf(stagger_t, st * lerpf(1.0, 0.25, clampf(1.0 - gmult, 0.0, 1.0)))
 
-	Events.hit_landed.emit(global_position + Vector3(0, body_height, 0), dmg, bool(info.heavy), dir)
+	Events.hit_landed.emit(global_position + Vector3(0, body_height, 0), dmg, bool(info.heavy), dir, bool(info.get("crit", false)))
 	_post_hurt(info)
 	if hp <= 0.0:
 		_die()

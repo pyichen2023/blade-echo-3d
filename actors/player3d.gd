@@ -740,7 +740,9 @@ func _spawn_attack_fx() -> void:
 			Fx.slash(global_position, facing, 360.0, rad + 0.6, true)
 			Fx.ring(global_position, rad + 1.2, Color(0.85, 0.95, 1.0), 0.26, 0.1)
 		_:
-			Fx.slash(global_position, facing, 100.0, reach + 1.0, false)
+			# 4 段连招刀光渐变：青 → 亮青 → 紫 → 金
+			var cols := [Color(0.72, 0.94, 1.0), Color(0.85, 0.98, 1.0), Color(0.82, 0.74, 1.0), Color(1.0, 0.9, 0.55)]
+			Fx.slash(global_position, facing, 100.0, reach + 1.0, _combo_idx == 3, cols[clampi(_combo_idx, 0, 3)])
 
 ## ---------- 蓄力重击 ----------
 

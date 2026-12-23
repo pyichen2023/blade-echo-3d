@@ -5,15 +5,24 @@ var life := 0.62
 var _t := 0.0
 var _vy := 1.6
 
-func setup(amount: float, heavy: bool) -> void:
-	text = str(int(round(amount)))
-	font_size = 64 if heavy else 46
+func setup(amount: float, heavy: bool, crit: bool = false) -> void:
+	text = ("暴 " if crit else "") + str(int(round(amount)))
+	font_size = 82 if crit else (64 if heavy else 46)
 	pixel_size = 0.0055
-	outline_size = 20
-	modulate = Color(1.0, 0.86, 0.35) if heavy else Color(0.95, 0.98, 1.0)
-	outline_modulate = Color(0, 0, 0, 0.9)
+	outline_size = 24 if crit else 20
+	if crit:
+		modulate = Color(1.0, 0.92, 0.4)
+		outline_modulate = Color(0.45, 0.2, 0.0, 0.95)
+	elif heavy:
+		modulate = Color(1.0, 0.86, 0.35)
+		outline_modulate = Color(0, 0, 0, 0.9)
+	else:
+		modulate = Color(0.95, 0.98, 1.0)
+		outline_modulate = Color(0, 0, 0, 0.9)
 	billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	no_depth_test = true
+	if crit:
+		life = 0.85
 
 func _process(delta: float) -> void:
 	_t += delta

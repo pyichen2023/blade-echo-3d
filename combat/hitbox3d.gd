@@ -8,6 +8,7 @@ var knockback := 30.0
 var hitstop := 0.06
 var trauma := 0.15
 var is_heavy := false
+var is_crit := false
 var facing := Vector3.FORWARD
 var attacker: Node3D
 var posture_dmg := 10.0
@@ -38,6 +39,7 @@ func prepare(cfg: Dictionary, dir: Vector3, from: Node3D) -> void:
 	hitstop = float(cfg.hitstop)
 	trauma = float(cfg.trauma)
 	is_heavy = bool(cfg.get("heavy", false))
+	is_crit = bool(cfg.get("crit", false))
 	posture_dmg = float(cfg.get("posture", 10.0))
 	stagger = float(cfg.get("stagger", 0.2))
 	facing = dir
@@ -89,7 +91,7 @@ func _hit(area: Area3D) -> void:
 	dir = dir.normalized()
 	area.take_hit({
 		"damage": damage, "knockback": knockback, "hitstop": hitstop, "trauma": trauma,
-		"dir": dir, "heavy": is_heavy, "source": attacker,
+		"dir": dir, "heavy": is_heavy, "crit": is_crit, "source": attacker,
 		"posture": posture_dmg, "stagger": stagger,
 	})
 	Audio.play("hit_heavy" if is_heavy else "hit")
