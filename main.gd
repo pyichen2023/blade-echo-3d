@@ -578,6 +578,7 @@ func _mk(parent: Control, pos: Vector2, size: int, color: Color) -> Label:
 
 func _start_room(n: int) -> void:
 	room_index = n
+	Juice.freeze = false
 	_close_shop()
 	if _altar != null and is_instance_valid(_altar):
 		_altar.deactivate()
@@ -1084,6 +1085,7 @@ func _roll_upgrade_cards(n: int = 3) -> Array:
 
 func _show_upgrades() -> void:
 	_pending_upgrade = true
+	Juice.freeze = true
 	_upgrade_cards = _roll_upgrade_cards(3)
 	_upgrade_layer = CanvasLayer.new()
 	_upgrade_layer.layer = 10
@@ -1196,6 +1198,7 @@ func _choose_upgrade(idx: int) -> void:
 		_upgrade_layer.queue_free()
 		_upgrade_layer = null
 	_pending_upgrade = false
+	Juice.freeze = false
 	_start_room(room_index + 1)
 
 # ---------- 灵韵祭坛商店 ----------
@@ -1214,6 +1217,7 @@ func _show_shop() -> void:
 	if _shop_open:
 		return
 	_shop_open = true
+	Juice.freeze = true
 	if _tutorial != null:
 		_tutorial.notify("shop")
 	_shop_items = _shop_goods()
@@ -1295,6 +1299,7 @@ func _close_shop() -> void:
 	if not _shop_open and _shop_layer == null:
 		return
 	_shop_open = false
+	Juice.freeze = false
 	if _shop_layer != null:
 		_shop_layer.queue_free()
 		_shop_layer = null
@@ -1410,6 +1415,7 @@ func _process(delta: float) -> void:
 		_result_input()
 	if (_victory_shown or _game_over_shown or _sandbox) and Input.is_key_pressed(KEY_R):
 		get_tree().paused = false
+		Juice.freeze = false
 		get_tree().reload_current_scene()
 	if _victory_shown and _result_key_down == false and _result_layer != null and Input.is_key_pressed(KEY_N):
 		_continue_endless()
@@ -1590,6 +1596,7 @@ func _on_player_died() -> void:
 ## 结算界面（通关 / 阵亡共用）：纪录 + 结晶 + 记忆之碑永久强化
 func _show_result(victory: bool) -> void:
 	_result_kind = "victory" if victory else "dead"
+	Juice.freeze = true
 	_refresh_result()
 
 func _refresh_result() -> void:
@@ -1656,6 +1663,7 @@ func _continue_endless() -> void:
 	_endless = true
 	_victory_shown = false
 	_game_over_shown = false
+	Juice.freeze = false
 	if _result_layer != null:
 		_result_layer.queue_free()
 		_result_layer = null

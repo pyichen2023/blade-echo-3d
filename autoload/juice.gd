@@ -2,6 +2,7 @@ extends Node
 ## 打击感统一入口：顿帧 / 慢动作 / 震屏 / 镜头 punch
 
 var trauma := 0.0
+var freeze := false          # 菜单 / 结算面板打开时冻结世界（Engine.time_scale = 0）
 var _flash_energy := 0.0
 var max_shake := 9.0
 var _hitstop_until := 0.0
@@ -41,7 +42,9 @@ func _process(_delta: float) -> void:
 	var real_delta := now - _last_real
 	_last_real = now
 	var target := 1.0
-	if now < _hitstop_until:
+	if freeze:
+		target = 0.0
+	elif now < _hitstop_until:
 		target = 0.02
 	elif now < _slowmo_until:
 		target = _slowmo_scale
