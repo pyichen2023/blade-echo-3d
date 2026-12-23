@@ -481,15 +481,15 @@ def props_shooter(rig):
         props.append((mc.tube(arc[i], arc[i + 1], radii[i], radii[i + 1], M_BOW, seg=8, bulge=0.0), "Bow"))
     props.append((mc.tube(arc[0], arc[-1], 0.005, 0.005, M_BOW, seg=6, bulge=0.0), "Bow"))
     props.append((mc.torus(0.026, 0.010, c, M_LEATH, rot=(math.radians(90), 0, 0), mseg=12, nseg=5), "Bow"))
-    # 箭袋 + 三支箭（挂背上）
-    q0 = spine2 + Vector((0.10, 0.13, 0.16))
+    # 箭袋 + 三支箭（挂背上；箭尖与肩齐，不高过头顶）
+    q0 = spine2 + Vector((0.10, 0.13, 0.06))
     q1 = spine2 + Vector((0.20, 0.20, -0.34))
     props.append((mc.tube(q0, q1, 0.058, 0.046, M_LEATH, seg=12), "mixamorig:Spine2"))
     for k in range(3):
         off = Vector((0.03 * k - 0.03, 0.03, 0.02 * k))
-        props.append((mc.tube(q0 + off, q0 + off + Vector((0.02, 0.03, 0.24)), 0.010, 0.008, M_BOW,
+        props.append((mc.tube(q0 + off, q0 + off + Vector((0.02, 0.03, 0.12)), 0.010, 0.008, M_BOW,
                               seg=6, bulge=0.0), "mixamorig:Spine2"))
-        props.append((mc.cone(0.015, 0.002, 0.05, q0 + off + Vector((0.02, 0.03, 0.26)), M_EYE, verts=6),
+        props.append((mc.cone(0.015, 0.002, 0.05, q0 + off + Vector((0.02, 0.03, 0.14)), M_EYE, verts=6),
                       "mixamorig:Spine2"))
     return props
 
