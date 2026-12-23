@@ -1362,8 +1362,7 @@ func _process(delta: float) -> void:
 		var hp_ratio: float = clampf(player.hp / maxf(1.0, player.max_hp), 0.0, 1.0)
 		var danger: float = clampf((0.32 - hp_ratio) / 0.32, 0.0, 1.0)
 		var pulse := 0.5 + 0.5 * sin(_timer * (4.0 + 4.0 * danger))
-		_vignette.color.a = danger * (0.10 + 0.14 * pulse)
-		_vignette.color = Color(0.6, 0.03, 0.06)
+		_vignette.color = Color(0.6, 0.03, 0.06, danger * (0.10 + 0.14 * pulse))
 	_update_mouse_mode()
 	if Input.is_action_just_pressed("ultimate"):
 		_toggle_lock()
