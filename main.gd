@@ -272,6 +272,9 @@ func _ready() -> void:
 		_setup_sandbox()
 		_run_save_test()
 		return
+	if "--training" in args:
+		_enter_training()
+		return
 	if _demo:
 		_setup_sandbox()
 		player.position = Vector3(-1.2, 0, 0)
@@ -282,6 +285,39 @@ func _ready() -> void:
 	_start_room(1)
 	if not (_demo or _shot or _is_test_args(args)):
 		_play_intro()
+
+## 训练场：三只木桩（普通 / 盾卫 / 傀儡），不掉血、不计灵韵，专练连招与弹反
+func _enter_training() -> void:
+	for e in get_tree().get_nodes_in_group("enemy"):
+		e.queue_free()
+	for b in get_tree().get_nodes_in_group("bullet"):
+		b.queue_free()
+	_alive = 0
+	_door_open = false
+	_boss_mode = false
+	_sandbox = true
+	waves = []
+	arena.build_pillars(0)
+	arena._build_pots()
+	player.global_position = Vector3(0, 0, 0)
+	player.velocity = Vector3.ZERO
+	player.hp = player.max_hp
+	Events.player_hp_changed.emit(player.hp, player.max_hp)
+	var specs := [
+		["dummy", Vector3(4.0, 0, 0)],
+		["shield", Vector3(2.5, 0, 3.0)],
+		["turret", Vector3(-3.5, 0, 2.5)],
+	]
+	for sp in specs:
+		var e := _make_enemy(sp[0])
+		e.position = sp[1]
+		e.respawn_delay = 2.2
+		add_child(e)
+	if _tutorial != null:
+		_tutorial.active = true
+	_show_chapter("训 练 场", "木桩不掉血、敌人会重生 · 出生点在这 · 按 Tab 看键位 · R 重开", 3.2)
+	_toast("训练场：随便打，按 R 重开", 2.4)
+	Audio.set_music("calm")
 
 func _is_test_args(args: PackedStringArray) -> bool:
 	for a in args:
@@ -337,6 +373,8 @@ func _toggle_lock() -> void:
 		lock_target = list[(idx + 1) % list.size()] if idx >= 0 else list[0]
 	Audio.play("chime", 0.08, -8.0)
 	_toast("锁定：%s" % ("精英·" + lock_target.elite_name if lock_target.elite else "目标"), 1.0)
+	if _tutorial != null:
+		_tutorial.notify("lock")
 
 func _update_lock() -> void:
 	if lock_target != null and (not is_instance_valid(lock_target) or lock_target.dead):
@@ -554,6 +592,8 @@ func _start_room(n: int) -> void:
 		return
 	arena.build_pillars(n - 1)
 	arena._build_pots()
+	if n == 1:
+		_spawn_training_dummy()
 	Audio.set_music("calm")
 	_spawn_chest()
 	if CHAPTERS.has(n):
@@ -563,6 +603,25 @@ func _start_room(n: int) -> void:
 	_spawn_wave(0)
 
 ## 每层一个宝箱（放在 L1 平台右后角；按 E 打开 → 回血 + 一次三选一强化）
+## 第 1 层的训练假人（角落，不会追人，用来熟悉连招/重击/削韧）
+func _spawn_training_dummy() -> void:
+	for d in get_tree().get_nodes_in_group("training_dummy"):
+		d.queue_free()
+	var dm := Dummy3D.new()
+	dm.add_to_group("training_dummy")
+	dm.position = Vector3(-7.6, ArenaTerrain.height_at(-7.6, -3.2), -3.2)
+	dm.respawn_delay = 2.0
+	add_child(dm)
+	var lbl := Label3D.new()
+	lbl.text = "训练假人"
+	lbl.font_size = 48
+	lbl.pixel_size = 0.004
+	lbl.outline_size = 16
+	lbl.modulate = Color(1.0, 0.85, 0.6)
+	lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	lbl.position = Vector3(0, 2.0, 0)
+	dm.add_child(lbl)
+
 func _spawn_altar() -> void:
 	if _altar == null or not is_instance_valid(_altar):
 		_altar = Altar3D.new()
@@ -592,6 +651,8 @@ func _try_open_chest() -> void:
 		Events.player_hp_changed.emit(player.hp, player.max_hp)
 		_drop_gear(room_index)
 		_toast("宝箱：回复 30 HP + 遗物掉落", 2.2)
+		if _tutorial != null:
+			_tutorial.notify("chest")
 
 ## 遗物掉落：自动与当前槽位比较，更强则换上（换下的旧遗物属性精确回退）
 func _drop_gear(floor_num: int) -> GearItem:
@@ -810,12 +871,13 @@ func _spend_currency(n: int) -> bool:
 	Events.currency_changed.emit(-n, currency)
 	return true
 
-func _on_enemy_died(_pos: Vector3, reward: int = 0) -> void:
+func _on_enemy_died(_pos: Vector3, reward: int = 0, enemy: Node = null) -> void:
 	if _sandbox:
+		return
+	# 训练假人不算波次人数，也不给灵韵
+	if enemy != null and is_instance_valid(enemy) and enemy.is_in_group("training_dummy"):
 		return
 	_add_currency(int(round(float(reward) * (1.0 + 0.1 * float(room_index - 1)))))
-	if _sandbox:
-		return
 	_alive = maxi(0, _alive - 1)
 	_update_room_label()
 	if _boss_mode:
@@ -893,7 +955,7 @@ func _play_intro() -> void:
 	var tip := _mk(dim, Vector2(0, 430), 10, Color(0.6, 0.66, 0.75))
 	tip.size = Vector2(864, 20)
 	tip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	tip.text = "按 空格 跳过"
+	tip.text = "按 空格 跳过 · 按 T 直接进训练场"
 
 func _update_intro(delta: float) -> void:
 	_intro_t += delta
@@ -1107,6 +1169,8 @@ func _show_shop() -> void:
 	if _shop_open:
 		return
 	_shop_open = true
+	if _tutorial != null:
+		_tutorial.notify("shop")
 	_shop_items = _shop_goods()
 	_shop_layer = CanvasLayer.new()
 	_shop_layer.layer = 11
@@ -1205,6 +1269,12 @@ func _chest_input() -> void:
 func _process(delta: float) -> void:
 	if _intro_active:
 		_update_intro(delta)
+		if _intro_active and Input.is_key_pressed(KEY_T):
+			_intro_active = false
+			if _intro_layer != null:
+				_intro_layer.queue_free()
+				_intro_layer = null
+			_enter_training()
 		return
 	if _chapter_layer != null:
 		_chapter_t += delta
@@ -1286,7 +1356,7 @@ func _process(delta: float) -> void:
 		get_tree().quit()
 	if _result_layer != null:
 		_result_input()
-	if (_victory_shown or _game_over_shown) and Input.is_key_pressed(KEY_R):
+	if (_victory_shown or _game_over_shown or _sandbox) and Input.is_key_pressed(KEY_R):
 		get_tree().paused = false
 		get_tree().reload_current_scene()
 	if _demo:

@@ -592,7 +592,7 @@ func _die() -> void:
 	hp = 0.0
 	_respawn_t = respawn_delay
 	hurtbox.set_deferred("monitorable", false)
-	Events.enemy_died.emit(global_position, reward_currency)
+	Events.enemy_died.emit(global_position, reward_currency, self)
 	Fx.spark(global_position + Vector3(0, body_height * 0.5, 0), Vector3.UP, true)
 	Fx.spark(global_position + Vector3(0, body_height * 0.5, 0), Vector3.RIGHT, false)
 	visible = false
