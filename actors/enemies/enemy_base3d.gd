@@ -80,6 +80,8 @@ var _slot_dist := 99.0
 var _slot_wait := 0.0
 var _model: Node3D
 var _flash_from := Color.WHITE        # 白闪的基色（用 GLB 模型时取模型 Body 材质原色）
+var _flash_gain := 1.0                # 带贴图的材质：albedo 乘算 >1 才能闪白
+var _flash_mats: Array = []           # 模型上所有参与白闪的材质
 var _emission_from := Color.BLACK     # 蓄力发光的基色/强度
 var _emission_energy_from := 0.5
 static var _logged_models := {}
@@ -168,6 +170,7 @@ func _setup_model() -> void:
 			print("[enemy] 模型动作: ", f, " -> ", _anim.get_animation_list())
 	if _mat != null:
 		_flash_from = _mat.albedo_color
+		_flash_gain = 2.2 if _mat.albedo_texture != null else 1.0
 		_emission_from = _mat.emission
 		_emission_energy_from = _mat.emission_energy_multiplier
 
@@ -213,6 +216,17 @@ func _collect_model_mats(node: Node, out: Dictionary) -> void:
 func _bind_model(mats: Dictionary) -> void:
 	if mats.has("Body") and mats["Body"] is StandardMaterial3D:
 		_mat = mats["Body"]
+	# 顺便记下所有要参与白闪的材质（皮肤 / 衣服 / 头发 …）
+	_flash_mats.clear()
+	for k in mats:
+		if k in ["Shield", "Core", "Ring", "Blade", "Eye"]:
+			continue          # 这些材质有各自的发光 / 变色逻辑
+		var mm = mats[k]
+		if mm is StandardMaterial3D:
+			_flash_mats.append({
+				"mat": mm, "from": mm.albedo_color,
+				"gain": 2.2 if mm.albedo_texture != null else 1.0,
+			})
 
 ## 子类覆盖：额外装饰（武器等）
 func _add_extra_visual() -> void:
@@ -506,7 +520,14 @@ func _update_visual(delta: float) -> void:
 	var target := 1.0 if flash_t > 0.0 else 0.0
 	_flash_mix = lerpf(_flash_mix, target, clampf(delta * 30.0, 0.0, 1.0))
 	if _mat != null:
-		_mat.albedo_color = _flash_from.lerp(Color(1, 1, 1), _flash_mix)
+		_mat.albedo_color = _flash_from.lerp(Color(_flash_gain, _flash_gain, _flash_gain), _flash_mix)
+	# 人形角色不止一个材质（皮肤 / 衣服 / 头发），一起闪才像"受击"
+	for fm in _flash_mats:
+		var m2: StandardMaterial3D = fm.mat
+		if m2 == _mat:
+			continue
+		var g2: float = float(fm.gain)
+		m2.albedo_color = (fm.from as Color).lerp(Color(g2, g2, g2), _flash_mix)
 	# 血条 / 韧性条
 	var show_bar := not dead and (hp < max_hp or posture > 0.0 or broken_t > 0.0)
 	_bar_bg.visible = show_bar

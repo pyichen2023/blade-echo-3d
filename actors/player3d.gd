@@ -1142,9 +1142,15 @@ func _update_visuals(delta: float = 0.016) -> void:
 	_body_mat.albedo_color = c
 	_body_mat.emission = Color(c.r * 0.5, c.g * 0.6, c.b * 0.7)
 	if _model_body_mat != null:
-		_model_body_mat.albedo_color = c
-		_model_body_mat.emission = Color(c.r * 0.5, c.g * 0.6, c.b * 0.7)
-		_model_body_mat.emission_energy_multiplier = 0.35 if state == State.FREE else 0.9
+		if _model_body_mat.albedo_texture != null:
+			# 真实人体（皮肤贴图）：只做轻微染色 + 发光，不要把皮肤刷成青色
+			_model_body_mat.albedo_color = Color(1, 1, 1).lerp(c, 0.18)
+			_model_body_mat.emission = Color(c.r * 0.30, c.g * 0.34, c.b * 0.40)
+			_model_body_mat.emission_energy_multiplier = 0.12 if state == State.FREE else 0.5
+		else:
+			_model_body_mat.albedo_color = c
+			_model_body_mat.emission = Color(c.r * 0.5, c.g * 0.6, c.b * 0.7)
+			_model_body_mat.emission_energy_multiplier = 0.35 if state == State.FREE else 0.9
 	# 刀：攻击时伸长（用了 GLB 模型时隐藏程序化刀）
 	_sword.visible = state == State.ATTACK and _model == null
 	var len_scale := 1.0

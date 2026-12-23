@@ -41,10 +41,18 @@
 - 程序化音效 + 三套程序化 BGM（探索 / 战斗 / Boss）
 
 **模型**
-- 全套 `.glb`（玩家 / 裂兵 / 盾卫 / 弓手 / 傀儡 / Boss / 假人 / 石柱 / 宝箱 / 竞技场），
-  角色带骨架 + 全部动作（玩家 24 段动画，敌人 3~7 段）
-- 建模流程全脚本化：`tools/gen_textures.py` 程序化生成 PBR 贴图（albedo + 法线）→
-  `tools/make_characters.py` 用旋转体 / 曲面布料建模 → `make_player_anim.py` / `make_enemy_anim.py` 上骨架与动作
+- 人形角色（玩家 / 裂兵 / 铁盾卫 / 影弓手）用 **MakeHuman（MPFB2）** 生成真实人体网格：
+  约 2 万顶点的解剖学基础网格 + 皮肤 / 眼睛 / 睫毛 / 牙齿 / 头发 / 衣服资产（带贴图），
+  骨架为 Mixamo 52 骨 + MPFB 人体测量学蒙皮权重，衣服权重由 MPFB 插值
+- 道具（长刀 / 弯刀 / 大盾 / 弓 / 箭袋 / 披风 / 围巾 / 裙甲）用 `make_characters.py` 的
+  旋转体与曲面布料工具生成，整块刚性绑到对应骨头
+- 动画仍是原来的 24 段（玩家）/ 6~7 段（敌人）动作数据，通过「世界空间共轭换算」移植到
+  Mixamo 骨架（局部轴不同也能得到同样的世界空间旋转），T-pose → 自然站姿的基础修正也在此处理
+- 非人形单位仍是几何建模：镜傀儡（炮台）、镜渊 Boss（菱形本体 + 镜片）、训练假人、
+  石柱 / 宝箱 / 竞技场（Blender 脚本）
+- 全流程脚本化：
+  `tools/gen_textures.py` → `blender -b -P tools/make_humans.py`（人形，需要 MPFB2 + CC0 资产）
+  → `tools/make_enemy_anim.py`（傀儡 / Boss / 假人）→ `tools/make_characters.py`（其余静态模型）
 
 ## 运行
 
@@ -121,7 +129,7 @@ godot --path . --headless -- --test-balance    # 数值平衡表
 ├── world/                # 竞技场（夜空/月轮/浮尘/火把）/ 地形高度场 / 宝箱 / 祭坛 / 陶罐
 ├── ui/                   # 教学与帮助面板
 ├── assets/               # 字体、模型（.glb）
-├── tools/                # Blender 建模脚本（gen_textures / make_characters / make_*_anim）+ run_tests.sh
+├── tools/                # 建模脚本：gen_textures / make_humans(MPFB) / make_characters / make_*_anim + run_tests.sh
 └── docs/                 # 截图、GDD、STORY（叙事大纲）
 ```
 
