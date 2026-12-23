@@ -18,6 +18,7 @@ signal player_shoot
 signal upgrade_chosen(id: String)
 signal boss_phase(phase: int)
 signal victory
+signal player_died
 signal currency_changed(amount: int, total: int)
 signal player_level_up(level: int)
 signal enemy_spawned(enemy: Node)

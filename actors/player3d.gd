@@ -1093,6 +1093,7 @@ func _on_wave(_w: int, _t: int) -> void:
 	_victory = false
 
 func _die() -> void:
+	Events.player_died.emit()
 	hp = max_hp
 	_counter_t = 0.0
 	global_position = Vector3.ZERO

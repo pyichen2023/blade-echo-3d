@@ -115,6 +115,10 @@ var _upgrade_cards: Array = []
 var _upgrade_layer: CanvasLayer
 var _boss_mode := false
 var _victory_shown := false
+var _game_over_shown := false
+var _result_layer: CanvasLayer
+var _result_kind := ""      # "victory" / "dead"
+var _record_coins := 0
 var _sandbox := false
 var _timer := 0.0
 var _toast_t := 0.0
@@ -184,6 +188,8 @@ func _ready() -> void:
 		if BOSS_LINES.has(p):
 			_show_subtitle(BOSS_LINES[p], 2.8))
 	Events.victory.connect(_on_victory)
+	Events.player_died.connect(_on_player_died)
+	Save.apply_meta(player)
 	_on_player_hp_changed(player.hp, player.max_hp)
 
 	_build_lock_marker()
@@ -261,6 +267,10 @@ func _ready() -> void:
 	if "--test-exec2" in args:
 		_setup_sandbox()
 		_run_exec2_test()
+		return
+	if "--test-save" in args:
+		_setup_sandbox()
+		_run_save_test()
 		return
 	if _demo:
 		_setup_sandbox()
@@ -1274,7 +1284,9 @@ func _process(delta: float) -> void:
 		img.save_png(ProjectSettings.globalize_path("res://").path_join("shot.png"))
 		print("[shot] 3D 截图已保存")
 		get_tree().quit()
-	if _victory_shown and Input.is_key_pressed(KEY_R):
+	if _result_layer != null:
+		_result_input()
+	if (_victory_shown or _game_over_shown) and Input.is_key_pressed(KEY_R):
 		get_tree().paused = false
 		get_tree().reload_current_scene()
 	if _demo:
@@ -1435,33 +1447,102 @@ func _on_victory() -> void:
 		return
 	_victory_shown = true
 	_door_open = false
+	_record_coins = Save.record_run(room_index, _best_combo, _max_dmg, _hits, true, currency)
 	Audio.play("victory", 0.0, -2.0)
 	Audio.set_music("calm")
-	var layer := CanvasLayer.new()
-	layer.layer = 30
-	add_child(layer)
+	_show_result(true)
+
+func _on_player_died() -> void:
+	if _game_over_shown or _victory_shown:
+		return
+	_game_over_shown = true
+	_record_coins = Save.record_run(room_index, _best_combo, _max_dmg, _hits, false, currency)
+	Audio.set_music("calm")
+	_show_result(false)
+
+## 结算界面（通关 / 阵亡共用）：纪录 + 结晶 + 记忆之碑永久强化
+func _show_result(victory: bool) -> void:
+	_result_kind = "victory" if victory else "dead"
+	_refresh_result()
+
+func _refresh_result() -> void:
+	if _result_layer != null:
+		_result_layer.queue_free()
+		_result_layer = null
+	var victory := _result_kind == "victory"
+	_result_layer = CanvasLayer.new()
+	_result_layer.layer = 30
+	add_child(_result_layer)
 	var root := Control.new()
 	root.set_anchors_preset(Control.PRESET_FULL_RECT)
-	layer.add_child(root)
+	_result_layer.add_child(root)
 	var dim := ColorRect.new()
-	dim.color = Color(0.02, 0.02, 0.05, 0.8)
+	dim.color = Color(0.02, 0.02, 0.05, 0.86) if victory else Color(0.08, 0.01, 0.02, 0.88)
 	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
 	root.add_child(dim)
-	_mk(root, Vector2(360, 150), 30, Color(1, 0.93, 0.55)).text = "通 关 ！"
-	_mk(root, Vector2(300, 216), 14, Color(0.85, 0.95, 1.0)).text = "镜渊已被斩落 · 3D 版通关"
-	var epi := _mk(root, Vector2(0, 336), 12, Color(0.78, 0.86, 0.95))
-	epi.size = Vector2(864, 40)
-	epi.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	epi.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	epi.text = "「刀断了，回声还在。\n——但这一次，走出来的影子，是完整的。」"
-	_mk(root, Vector2(250, 254), 13, Color(0.9, 0.94, 1.0)).text = "层数 %d   最高连击 %d   总命中 %d   单次最高伤害 %.0f   处决 %d" % [room_index, _best_combo, _hits, _max_dmg, player.execute_kills()]
+	if victory:
+		_mk(root, Vector2(360, 40), 30, Color(1, 0.93, 0.55)).text = "通 关 ！"
+		_mk(root, Vector2(300, 88), 14, Color(0.85, 0.95, 1.0)).text = "镜渊已被斩落 · 3D 版通关"
+		var epi := _mk(root, Vector2(0, 112), 12, Color(0.78, 0.86, 0.95))
+		epi.size = Vector2(864, 40)
+		epi.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		epi.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		epi.text = "「刀断了，回声还在。\n——但这一次，走出来的影子，是完整的。」"
+	else:
+		_mk(root, Vector2(330, 40), 30, Color(1, 0.55, 0.55)).text = "刀 断 了"
+		_mk(root, Vector2(280, 88), 14, Color(0.92, 0.86, 0.86)).text = "第 %d 层陨落 · 影子被镜渊收下" % room_index
+	_mk(root, Vector2(250, 158), 13, Color(0.9, 0.94, 1.0)).text = "层数 %d   最高连击 %d   总命中 %d   单次最高伤害 %.0f   处决 %d" % [room_index, _best_combo, _hits, _max_dmg, player.execute_kills()]
 	var gs := _gear_summary()
 	if gs.size() > 0:
-		var gl := _mk(root, Vector2(220, 284), 11, Color(0.86, 0.9, 0.78))
+		var gl := _mk(root, Vector2(200, 180), 11, Color(0.86, 0.9, 0.78))
 		gl.text = "遗物：" + "   |   ".join(gs)
 		gl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		gl.size = Vector2(440, 40)
-	_mk(root, Vector2(370, 320), 14, Color(1, 0.9, 0.6)).text = "按 R 重新开始"
+		gl.size = Vector2(470, 40)
+	# 纪录 + 结晶
+	_mk(root, Vector2(250, 222), 12, Color(1.0, 0.86, 0.5)).text = "灵韵 %d → 结晶 +%d（现有 %d）" % [currency, _record_coins, int(Save.data.crystals)]
+	_mk(root, Vector2(250, 240), 11, Color(0.7, 0.78, 0.9)).text = "最高纪录：第 %d 层 · 最高连击 %d · 副本 %d 次 / 通关 %d 次" % [
+		int(Save.data.best_floor), int(Save.data.best_combo), int(Save.data.total_runs), int(Save.data.clears)]
+	# 记忆之碑：按 1/2/3 买永久强化
+	_mk(root, Vector2(250, 262), 13, Color(0.8, 0.92, 1.0)).text = "记忆之碑（按 1 / 2 / 3 用结晶购买永久强化）"
+	var y := 286.0
+	for i in Save.META_DEFS.size():
+		var d: Dictionary = Save.META_DEFS[i]
+		var rank := Save.meta_rank(d.id)
+		var cost := Save.meta_cost(d.id)
+		var bg := ColorRect.new()
+		bg.position = Vector2(200, y)
+		bg.size = Vector2(460, 34)
+		bg.color = Color(0.07, 0.08, 0.13, 0.92)
+		root.add_child(bg)
+		_mk(root, Vector2(212, y + 4), 12, Color(1, 0.92, 0.62)).text = "[%d] %s  Lv.%d/%d" % [i + 1, d.name, rank, int(d.max)]
+		_mk(root, Vector2(212, y + 19), 10, Color(0.8, 0.86, 0.96)).text = d.desc
+		if rank >= int(d.max):
+			_mk(root, Vector2(560, y + 8), 12, Color(0.6, 1.0, 0.7)).text = "已满级"
+		else:
+			_mk(root, Vector2(560, y + 8), 12, Color(1.0, 0.86, 0.45)).text = "%d 结晶" % cost
+		y += 38.0
+	_mk(root, Vector2(360, 440), 13, Color(1, 0.9, 0.6)).text = "按 R 重新开始"
+
+var _result_key_down := false
+
+func _result_input() -> void:
+	if _result_layer == null:
+		return
+	# 按键边沿检测，避免长按连买
+	var down := Input.is_key_pressed(KEY_1) or Input.is_key_pressed(KEY_2) or Input.is_key_pressed(KEY_3)
+	if down and _result_key_down:
+		return
+	_result_key_down = down
+	for i in Save.META_DEFS.size():
+		if Input.is_key_pressed(KEY_1 + i):
+			var id: String = Save.META_DEFS[i].id
+			if Save.buy_meta(id):
+				Audio.play("buy", 0.05, -3.0)
+				_toast("永久强化：%s Lv.%d" % [Save.meta_def(id).name, Save.meta_rank(id)], 1.4)
+			else:
+				Audio.play("warn", 0.05, -8.0)
+			_refresh_result()
+			return
 
 # ==================== 沙盒 / 测试 ====================
 
@@ -1633,6 +1714,42 @@ func _run_move_test() -> void:
 ## 新敌人「镜傀儡」+ 精英词条
 ## 锁定系统验证：锁敌 / 换目标 / 朝向 / 目标死亡自动解除
 ## 处决 2.0：按目标最大生命百分比计算 + 击杀额外回血 + 连杀计数
+## 存档 / 永久成长验证
+func _run_save_test() -> void:
+	await get_tree().process_frame
+	var backup: Dictionary = Save.data.duplicate(true)
+	Save.wipe()
+	# 1) 记录一局
+	var c1: int = Save.record_run(3, 21, 88.0, 40, false, 120)
+	print("[save-test] 阵亡结算: 结晶 +%d（120 灵韵 / 10） 最高层=%d 最高连击=%d" % [c1, int(Save.data.best_floor), int(Save.data.best_combo)])
+	# 2) 落盘 & 重新读取
+	Save.save_data()
+	Save.data["crystals"] = 0
+	Save.load_data()
+	print("[save-test] 重读存档: 结晶=%d（应 %d） 副本数=%d" % [int(Save.data.crystals), c1, int(Save.data.total_runs)])
+	# 3) 用结晶买永久强化
+	Save.data.crystals = 20
+	var before_cost: int = Save.meta_cost("blade")
+	var ok1: bool = Save.buy_meta("blade")
+	var ok2: bool = Save.buy_meta("body")
+	print("[save-test] 购买永久强化: blade=%s(花费 %d) body=%s 剩余结晶=%d blade Lv.%d" % [str(ok1), before_cost, str(ok2), int(Save.data.crystals), Save.meta_rank("blade")])
+	# 4) 应用到新开局玩家
+	var p2 := Player3D.new()
+	add_child(p2)
+	await get_tree().process_frame
+	var base_dmg: float = p2.dmg_mult
+	var base_hp: float = p2.max_hp
+	Save.apply_meta(p2)
+	print("[save-test] 永久强化生效: 伤害 %.2f→%.2f（+4%%/级） 生命 %.0f→%.0f（+8/级）" % [base_dmg, p2.dmg_mult, base_hp, p2.max_hp])
+	p2.queue_free()
+	# 5) 灵韵不足时拒绝
+	Save.data.crystals = 0
+	print("[save-test] 结晶为 0 时购买=%s（应 false）" % str(Save.buy_meta("shadow")))
+	# 还原现场
+	Save.data = backup
+	Save.save_data()
+	get_tree().quit()
+
 func _run_exec2_test() -> void:
 	await get_tree().process_frame
 	var d = dummies[0]

@@ -13,6 +13,7 @@ Events="*res://autoload/events.gd"
 Juice="*res://autoload/juice.gd"
 Fx="*res://autoload/fx3d.gd"
 Audio="*res://autoload/audio_manager.gd"
+Save="*res://autoload/save_manager.gd"
 
 [display]
 
