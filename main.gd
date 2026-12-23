@@ -13,6 +13,12 @@ const FLOOR_DMG_SCALE := [1.0, 1.12, 1.25, 1.40]
 ## 每次通关一层：生命上限 +12，回复 25% 最大生命（保证血量曲线跟得上）
 const FLOOR_MAXHP_GAIN := 12.0
 const FLOOR_HEAL_RATIO := 0.25
+## 难度模式：0 = 残响（标准） 1 = 修罗（敌人更硬更疼、回血打折、灵韵更多）
+const DIFF_NAMES := ["残响", "修罗"]
+const DIFF_HP_MULT := [1.0, 1.35]
+const DIFF_DMG_MULT := [1.0, 1.25]
+const DIFF_HEAL_MULT := [1.0, 0.7]
+const DIFF_CURRENCY_MULT := [1.0, 1.3]
 const SPAWN_POINTS := [
 	Vector3(9.5, 0, -5.5), Vector3(9.5, 0, 5.5), Vector3(-9.5, 0, -5.5), Vector3(-9.5, 0, 5.5),
 	Vector3(0, 0, -6.2), Vector3(0, 0, 6.2), Vector3(-10.0, 0, 0), Vector3(9.0, 0, 0),
@@ -41,6 +47,9 @@ var _cam_fov_punch := 0.0
 var _look_ahead := Vector3.ZERO
 var _execute_zoom_t := 0.0
 var _wave_spawning := false
+var difficulty := 0
+var _diff_label: Label
+var _endless := false
 # ---- 叙事 / 剧情演出 ----
 var _chapter_layer: CanvasLayer
 var _chapter_title: Label
@@ -276,6 +285,10 @@ func _ready() -> void:
 	if "--training" in args:
 		_enter_training()
 		return
+	if "--test-difficulty" in args:
+		_start_room(1)
+		_run_difficulty_test()
+		return
 	if _demo:
 		_setup_sandbox()
 		player.position = Vector3(-1.2, 0, 0)
@@ -283,8 +296,11 @@ func _ready() -> void:
 		dummies[0]._spawn_pos = dummies[0].position
 		return
 
+	if "--difficulty2" in args:
+		difficulty = 1
+	_diff_label.text = DIFF_NAMES[clampi(difficulty, 0, 1)]
 	_start_room(1)
-	if not (_demo or _shot or _is_test_args(args)):
+	if not (_demo or _shot or _is_test_args(args)) and not ("--difficulty2" in args):
 		_play_intro()
 
 ## 训练场：三只木桩（普通 / 盾卫 / 傀儡），不掉血、不计灵韵，专练连招与弹反
@@ -481,7 +497,9 @@ func _build_hud() -> void:
 	_upgrades_label = _mk(root, Vector2(16, 440), 10, Color(0.68, 0.78, 0.92))
 	_upgrades_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_upgrades_label.size = Vector2(300, 60)
-	_currency_label = _mk(root, Vector2(16, 108), 12, Color(1.0, 0.86, 0.45))
+	_diff_label = _mk(root, Vector2(104, 28), 10, Color(0.85, 0.8, 0.95))
+	_diff_label.text = "残响"
+	_currency_label = _mk(root, Vector2(16, 112), 12, Color(1.0, 0.86, 0.45))
 	_currency_label.text = "灵韵 0"
 	_gear_label = _mk(root, Vector2(600, 10), 10, Color(0.9, 0.86, 0.72))
 	_gear_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
@@ -571,18 +589,18 @@ func _start_room(n: int) -> void:
 	_boss_mode = false
 	player.global_position = Vector3(-9.5, 0, 0)
 	player.velocity = Vector3.ZERO
-	if n > 1 and n != BOSS_ROOM:
+	if n > 1 and not _is_boss_floor(n):
 		# 层间成长：生命上限 +12，回复 25% 最大生命
 		player.max_hp += FLOOR_MAXHP_GAIN
-		player.hp = minf(player.max_hp, player.hp + player.max_hp * FLOOR_HEAL_RATIO)
+		player.hp = minf(player.max_hp, player.hp + player.max_hp * FLOOR_HEAL_RATIO * _heal_mult())
 		Events.player_hp_changed.emit(player.hp, player.max_hp)
 		_toast("休整：生命上限 +%d，回复 %d%% 生命" % [int(FLOOR_MAXHP_GAIN), int(FLOOR_HEAL_RATIO * 100.0)], 2.4)
-	if n == BOSS_ROOM:
+	if _is_boss_floor(n):
 		_boss_mode = true
 		Audio.set_music("boss")
 		waves = []
-		_toast("第 5 层 · Boss 镜渊", 3.0)
-		if CHAPTERS.has(5):
+		_toast("第 %d 层 · Boss 镜渊" % n, 3.0)
+		if CHAPTERS.has(5) and n == BOSS_ROOM:
 			_show_chapter(CHAPTERS[5][0], CHAPTERS[5][1])
 		_show_subtitle(BOSS_LINES[0], 3.0)
 		Audio.play("tele", 0.0, 0.0)
@@ -653,7 +671,7 @@ func _try_open_chest() -> void:
 	if d.length() > 2.0:
 		return
 	if _chest.open():
-		player.hp = minf(player.max_hp, player.hp + 30.0)
+		player.hp = minf(player.max_hp, player.hp + 30.0 * _heal_mult())
 		Events.player_hp_changed.emit(player.hp, player.max_hp)
 		_drop_gear(room_index)
 		_toast("宝箱：回复 30 HP + 遗物掉落", 2.2)
@@ -732,14 +750,27 @@ func _build_waves(n: int) -> Array:
 	return res2
 
 func _floor_hp_scale(n: int) -> float:
+	var base := 0.0
 	if n - 1 < FLOOR_HP_SCALE.size():
-		return float(FLOOR_HP_SCALE[n - 1])
-	return float(FLOOR_HP_SCALE[FLOOR_HP_SCALE.size() - 1]) * (1.0 + 0.22 * float(n - FLOOR_HP_SCALE.size()))
+		base = float(FLOOR_HP_SCALE[n - 1])
+	else:
+		base = float(FLOOR_HP_SCALE[FLOOR_HP_SCALE.size() - 1]) * (1.0 + 0.22 * float(n - FLOOR_HP_SCALE.size()))
+	return base * float(DIFF_HP_MULT[clampi(difficulty, 0, 1)])
 
 func _floor_dmg_scale(n: int) -> float:
+	var base := 0.0
 	if n - 1 < FLOOR_DMG_SCALE.size():
-		return float(FLOOR_DMG_SCALE[n - 1])
-	return float(FLOOR_DMG_SCALE[FLOOR_DMG_SCALE.size() - 1]) * (1.0 + 0.15 * float(n - FLOOR_DMG_SCALE.size()))
+		base = float(FLOOR_DMG_SCALE[n - 1])
+	else:
+		base = float(FLOOR_DMG_SCALE[FLOOR_DMG_SCALE.size() - 1]) * (1.0 + 0.15 * float(n - FLOOR_DMG_SCALE.size()))
+	return base * float(DIFF_DMG_MULT[clampi(difficulty, 0, 1)])
+
+## 治疗量按难度打折（修罗 70%）
+func _heal_mult() -> float:
+	return float(DIFF_HEAL_MULT[clampi(difficulty, 0, 1)])
+
+func _is_boss_floor(n: int) -> bool:
+	return n >= BOSS_ROOM and n % BOSS_ROOM == 0
 
 const ENEMY_CN := {
 	"rusher": "裂兵", "shield": "铁盾卫", "shooter": "影弓手", "turret": "镜傀儡", "dummy": "木桩",
@@ -883,7 +914,7 @@ func _on_enemy_died(_pos: Vector3, reward: int = 0, enemy: Node = null) -> void:
 	# 训练假人不算波次人数，也不给灵韵
 	if enemy != null and is_instance_valid(enemy) and enemy.is_in_group("training_dummy"):
 		return
-	_add_currency(int(round(float(reward) * (1.0 + 0.1 * float(room_index - 1)))))
+	_add_currency(int(round(float(reward) * (1.0 + 0.1 * float(room_index - 1)) * float(DIFF_CURRENCY_MULT[clampi(difficulty, 0, 1)]))))
 	_alive = maxi(0, _alive - 1)
 	_update_room_label()
 	if _boss_mode:
@@ -961,7 +992,7 @@ func _play_intro() -> void:
 	var tip := _mk(dim, Vector2(0, 430), 10, Color(0.6, 0.66, 0.75))
 	tip.size = Vector2(864, 20)
 	tip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	tip.text = "按 空格 跳过 · 按 T 直接进训练场"
+	tip.text = "按 1 残响（标准） / 按 2 修罗（更难） · 空格跳过 · T 训练场"
 
 func _update_intro(delta: float) -> void:
 	_intro_t += delta
@@ -971,7 +1002,15 @@ func _update_intro(delta: float) -> void:
 		_intro_label.text = INTRO_LINES[idx]
 		var local := _intro_t - float(idx) * 1.8
 		_intro_label.modulate.a = clampf(local / 0.5, 0.0, 1.0) * clampf((1.8 - local) / 0.4, 0.0, 1.0)
-	if _intro_t >= total or Input.is_key_pressed(KEY_SPACE) or Input.is_key_pressed(KEY_ESCAPE):
+	if Input.is_key_pressed(KEY_1):
+		difficulty = 0
+	elif Input.is_key_pressed(KEY_2):
+		difficulty = 1
+	if _intro_t >= total or Input.is_key_pressed(KEY_SPACE) or Input.is_key_pressed(KEY_ESCAPE) \
+			or Input.is_key_pressed(KEY_1) or Input.is_key_pressed(KEY_2):
+		difficulty = clampi(difficulty, 0, 1)
+		_diff_label.text = DIFF_NAMES[difficulty]
+		_toast("难度：%s" % DIFF_NAMES[difficulty], 1.8)
 		_intro_active = false
 		if _intro_layer != null:
 			_intro_layer.queue_free()
@@ -1225,7 +1264,7 @@ func _buy(idx: int) -> void:
 	Audio.play("chime", 0.05, -3.0)
 	match String(it.id):
 		"heal":
-			player.hp = minf(player.max_hp, player.hp + 45.0)
+			player.hp = minf(player.max_hp, player.hp + 45.0 * _heal_mult())
 			Events.player_hp_changed.emit(player.hp, player.max_hp)
 			_toast("疗伤泉：+45 生命", 1.4)
 		"vital":
@@ -1372,6 +1411,8 @@ func _process(delta: float) -> void:
 	if (_victory_shown or _game_over_shown or _sandbox) and Input.is_key_pressed(KEY_R):
 		get_tree().paused = false
 		get_tree().reload_current_scene()
+	if _victory_shown and _result_key_down == false and _result_layer != null and Input.is_key_pressed(KEY_N):
+		_continue_endless()
 	if _demo:
 		_demo_step(delta)
 
@@ -1577,7 +1618,7 @@ func _refresh_result() -> void:
 	else:
 		_mk(root, Vector2(330, 40), 30, Color(1, 0.55, 0.55)).text = "刀 断 了"
 		_mk(root, Vector2(280, 88), 14, Color(0.92, 0.86, 0.86)).text = "第 %d 层陨落 · 影子被镜渊收下" % room_index
-	_mk(root, Vector2(250, 158), 13, Color(0.9, 0.94, 1.0)).text = "层数 %d   最高连击 %d   总命中 %d   单次最高伤害 %.0f   处决 %d" % [room_index, _best_combo, _hits, _max_dmg, player.execute_kills()]
+	_mk(root, Vector2(200, 158), 13, Color(0.9, 0.94, 1.0)).text = "层数 %d   最高连击 %d   总命中 %d   单次最高伤害 %.0f   处决 %d   难度 %s" % [room_index, _best_combo, _hits, _max_dmg, player.execute_kills(), DIFF_NAMES[clampi(difficulty, 0, 1)]]
 	var gs := _gear_summary()
 	if gs.size() > 0:
 		var gl := _mk(root, Vector2(200, 180), 11, Color(0.86, 0.9, 0.78))
@@ -1607,7 +1648,20 @@ func _refresh_result() -> void:
 		else:
 			_mk(root, Vector2(560, y + 8), 12, Color(1.0, 0.86, 0.45)).text = "%d 结晶" % cost
 		y += 38.0
-	_mk(root, Vector2(360, 440), 13, Color(1, 0.9, 0.6)).text = "按 R 重新开始"
+	var tip := "按 R 重新开始" if not victory else "按 R 重新开始      按 N 继续深入（无尽模式）"
+	_mk(root, Vector2(300, 440), 13, Color(1, 0.9, 0.6)).text = tip
+
+## 通关后继续深入：进入无尽模式（第 6 层起，每 5 层再战镜渊）
+func _continue_endless() -> void:
+	_endless = true
+	_victory_shown = false
+	_game_over_shown = false
+	if _result_layer != null:
+		_result_layer.queue_free()
+		_result_layer = null
+	Audio.play("select", 0.05, -2.0)
+	_toast("无尽模式：继续深入", 2.0)
+	_start_room(room_index + 1)
 
 var _result_key_down := false
 
@@ -1801,6 +1855,31 @@ func _run_move_test() -> void:
 ## 锁定系统验证：锁敌 / 换目标 / 朝向 / 目标死亡自动解除
 ## 处决 2.0：按目标最大生命百分比计算 + 击杀额外回血 + 连杀计数
 ## 存档 / 永久成长验证
+## 难度模式 / 无尽模式验证
+func _run_difficulty_test() -> void:
+	await get_tree().create_timer(0.2, true, false, true).timeout
+	difficulty = 0
+	var hp0 := _floor_hp_scale(3)
+	var dmg0 := _floor_dmg_scale(3)
+	var heal0 := _heal_mult()
+	var cur0 := DIFF_CURRENCY_MULT[0]
+	difficulty = 1
+	print("[diff-test] 第3层: 残响 HP×%.2f 伤害×%.2f 治疗×%.2f → 修罗 HP×%.2f 伤害×%.2f 治疗×%.2f 灵韵×%.2f" % [
+		hp0, dmg0, heal0, _floor_hp_scale(3), _floor_dmg_scale(3), _heal_mult(), DIFF_CURRENCY_MULT[1]])
+	print("[diff-test] 无尽缩放: 第6层 HP×%.2f 第8层 HP×%.2f（应持续上涨）" % [_floor_hp_scale(6), _floor_hp_scale(8)])
+	print("[diff-test] Boss 层判定: 5=%s 10=%s 7=%s（应 true/true/false）" % [
+		str(_is_boss_floor(5)), str(_is_boss_floor(10)), str(_is_boss_floor(7))])
+	# 通关后继续无尽
+	difficulty = 0
+	_endless = true
+	_start_room(BOSS_ROOM)
+	await get_tree().create_timer(0.4, true, false, true).timeout
+	_victory_shown = true
+	_continue_endless()
+	await get_tree().create_timer(0.2, true, false, true).timeout
+	print("[diff-test] 通关后继续: 当前层=%d（应 6） boss_mode=%s 无尽=%s" % [room_index, str(_boss_mode), str(_endless)])
+	get_tree().quit()
+
 func _run_save_test() -> void:
 	await get_tree().process_frame
 	var backup: Dictionary = Save.data.duplicate(true)
