@@ -41,7 +41,10 @@
 - 程序化音效 + 三套程序化 BGM（探索 / 战斗 / Boss）
 
 **模型**
-- Blender 建模脚本（`tools/`）+ 全套 `.glb`：玩家、裂兵、盾卫、弓手、傀儡、Boss、假人、石柱、宝箱、竞技场
+- 全套 `.glb`（玩家 / 裂兵 / 盾卫 / 弓手 / 傀儡 / Boss / 假人 / 石柱 / 宝箱 / 竞技场），
+  角色带骨架 + 全部动作（玩家 24 段动画，敌人 3~7 段）
+- 建模流程全脚本化：`tools/gen_textures.py` 程序化生成 PBR 贴图（albedo + 法线）→
+  `tools/make_characters.py` 用旋转体 / 曲面布料建模 → `make_player_anim.py` / `make_enemy_anim.py` 上骨架与动作
 
 ## 运行
 
@@ -118,7 +121,7 @@ godot --path . --headless -- --test-balance    # 数值平衡表
 ├── world/                # 竞技场（夜空/月轮/浮尘/火把）/ 地形高度场 / 宝箱 / 祭坛 / 陶罐
 ├── ui/                   # 教学与帮助面板
 ├── assets/               # 字体、模型（.glb）
-├── tools/                # Blender 建模脚本 + run_tests.sh
+├── tools/                # Blender 建模脚本（gen_textures / make_characters / make_*_anim）+ run_tests.sh
 └── docs/                 # 截图、GDD、STORY（叙事大纲）
 ```
 

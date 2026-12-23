@@ -3,6 +3,7 @@ extends Node
 ## 数据落在 user://save.json，单文件 JSON，方便手改/备份。
 
 const PATH := "user://save.json"
+const TEST_PATH := "user://save_test.json"
 const CRYSTAL_RATE := 10.0        # 结算时 10 灵韵 → 1 结晶
 
 const META_DEFS := [
@@ -11,6 +12,8 @@ const META_DEFS := [
 	{"id": "shadow", "name": "影之记忆", "desc": "开局移速 +3%、回气 +5% / 级", "max": 5, "base_cost": 4},
 ]
 
+var _path := PATH
+var _test_mode := false
 var data := {
 	"version": 1,
 	"best_floor": 0,
@@ -25,12 +28,19 @@ var data := {
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	# 自动化测试不读写真实存档（否则 headless 测试会把纪录 / 结晶写进玩家存档）
+	for a in OS.get_cmdline_user_args():
+		if String(a).begins_with("--test"):
+			# 测试模式：读写独立的 save_test.json，且启动时不加载（保证测试可复现）
+			_test_mode = true
+			_path = TEST_PATH
+			return
 	load_data()
 
 func load_data() -> void:
-	if not FileAccess.file_exists(PATH):
+	if not FileAccess.file_exists(_path):
 		return
-	var f := FileAccess.open(PATH, FileAccess.READ)
+	var f := FileAccess.open(_path, FileAccess.READ)
 	if f == null:
 		return
 	var txt := f.get_as_text()
@@ -45,7 +55,7 @@ func load_data() -> void:
 				data[k] = parsed[k]
 
 func save_data() -> void:
-	var f := FileAccess.open(PATH, FileAccess.WRITE)
+	var f := FileAccess.open(_path, FileAccess.WRITE)
 	if f == null:
 		return
 	f.store_string(JSON.stringify(data, "  "))
@@ -115,8 +125,8 @@ func apply_meta(player: Node) -> void:
 		player.stamina_regen_mult += 0.05 * float(shadow)
 
 func wipe() -> void:
-	if FileAccess.file_exists(PATH):
-		DirAccess.remove_absolute(ProjectSettings.globalize_path(PATH))
+	if FileAccess.file_exists(_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(_path))
 	data = {
 		"version": 1, "best_floor": 0, "best_combo": 0, "best_dmg": 0.0,
 		"total_runs": 0, "total_kills": 0, "clears": 0, "crystals": 0,

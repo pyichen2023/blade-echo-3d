@@ -1917,9 +1917,9 @@ func _run_save_test() -> void:
 	# 5) 灵韵不足时拒绝
 	Save.data.crystals = 0
 	print("[save-test] 结晶为 0 时购买=%s（应 false）" % str(Save.buy_meta("shadow")))
-	# 还原现场
+	# 还原现场（测试模式走 save_test.json，不碰玩家存档）
 	Save.data = backup
-	Save.save_data()
+	Save.wipe()
 	get_tree().quit()
 
 func _run_exec2_test() -> void:
