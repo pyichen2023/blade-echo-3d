@@ -40,6 +40,7 @@ var _lock_marker: Label3D
 var _cam_fov_punch := 0.0
 var _look_ahead := Vector3.ZERO
 var _execute_zoom_t := 0.0
+var _wave_spawning := false
 # ---- 叙事 / 剧情演出 ----
 var _chapter_layer: CanvasLayer
 var _chapter_title: Label
@@ -509,6 +510,7 @@ func _start_room(n: int) -> void:
 	if _altar != null and is_instance_valid(_altar):
 		_altar.deactivate()
 	_clear_room()
+	_wave_spawning = false
 	_door_open = false
 	_pending_upgrade = false
 	wave_index = 0
@@ -662,25 +664,58 @@ func _floor_dmg_scale(n: int) -> float:
 		return float(FLOOR_DMG_SCALE[n - 1])
 	return float(FLOOR_DMG_SCALE[FLOOR_DMG_SCALE.size() - 1]) * (1.0 + 0.15 * float(n - FLOOR_DMG_SCALE.size()))
 
+const ENEMY_CN := {
+	"rusher": "裂兵", "shield": "铁盾卫", "shooter": "影弓手", "turret": "镜傀儡", "dummy": "木桩",
+}
+
 func _spawn_wave(i: int) -> void:
+	if _wave_spawning:
+		return
 	wave_index = i
 	if i >= waves.size():
 		_on_room_cleared()
 		return
+	_wave_spawning = true
+	var my_room := room_index
 	var kinds: Array = waves[i]
 	var pts := SPAWN_POINTS.duplicate()
 	pts.shuffle()
+	# 1) 先亮传送门预警（给玩家 0.7s 找位置）
+	var spots: Array = []
+	for k in kinds.size():
+		var p: Vector3 = pts[k % pts.size()] + Vector3(randf_range(-0.8, 0.8), 0, randf_range(-0.8, 0.8))
+		p.y = ArenaTerrain.height_at(p.x, p.z)
+		spots.append(p)
+		_spawn_portal(p, Color(1.0, 0.35, 0.45) if k < kinds.size() - (1 if i == waves.size() - 1 else 0) else Color(1.0, 0.75, 0.3))
+	Audio.play("warn", 0.08, -8.0)
+	# 波次横幅
+	var names: Array = []
+	for k in kinds:
+		names.append(ENEMY_CN.get(k, k))
+	var counts := {}
+	for nm in names:
+		counts[nm] = int(counts.get(nm, 0)) + 1
+	var parts: Array = []
+	for nm in counts:
+		parts.append("%s×%d" % [nm, counts[nm]])
+	var is_last := i == waves.size() - 1
+	_toast("%s第 %d/%d 波 · %s" % ["【最终波】" if is_last else "", i + 1, waves.size(), " ".join(parts)], 1.8)
+	await get_tree().create_timer(0.7, true, false, true).timeout
+	if not is_inside_tree() or my_room != room_index:
+		return      # 换层了，这次刷怪作废
+	# 2) 落地生成
 	var used := 0
 	for k in kinds:
 		var e: EnemyBase3D = _make_enemy(k)
 		if e == null:
 			continue
-		var p: Vector3 = pts[used % pts.size()]
-		e.position = p + Vector3(randf_range(-0.8, 0.8), 0, randf_range(-0.8, 0.8))
+		var p: Vector3 = spots[used % spots.size()]
+		e.position = p
 		e.max_hp = round(e.max_hp * _floor_hp_scale(room_index))
 		e.hp = e.max_hp
 		e.dmg_mult = _floor_dmg_scale(room_index)
 		add_child(e)
+		Fx.ring(p, 2.2, Color(1.0, 0.5, 0.5), 0.3, 0.12)
 		# 精英化：越深越多，第 4 层起必出
 		var must_elite := used == 0 and room_index >= 4
 		if must_elite or randf() < _elite_chance(room_index):
@@ -688,10 +723,35 @@ func _spawn_wave(i: int) -> void:
 			Fx.ring(e.global_position, 2.2, Color(1.0, 0.75, 0.3), 0.3, 0.12)
 		_alive += 1
 		used += 1
+	_wave_spawning = false
 	Events.wave_changed.emit(i + 1, waves.size())
 	_update_room_label()
 	if not _boss_mode and i == 0:
 		Audio.set_music("battle")
+
+## 传送门预警：地面光环 + 竖直光柱（0.7s 后自然消散）
+func _spawn_portal(pos: Vector3, col: Color) -> void:
+	Fx.ring(pos, 1.9, col, 0.7, 0.12)
+	var pillar := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = 0.55
+	cm.bottom_radius = 0.9
+	cm.height = 2.6
+	cm.radial_segments = 12
+	pillar.mesh = cm
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	m.albedo_color = Color(col.r, col.g, col.b, 0.34)
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	pillar.material_override = m
+	pillar.position = pos + Vector3(0, 1.3, 0)
+	add_child(pillar)
+	var tw := create_tween()
+	tw.tween_property(m, "albedo_color", Color(col.r, col.g, col.b, 0.0), 0.75)
+	tw.parallel().tween_property(pillar, "scale", Vector3(0.4, 1.2, 0.4), 0.75)
+	tw.tween_callback(pillar.queue_free)
 
 func _make_enemy(kind: String) -> EnemyBase3D:
 	match kind:
@@ -755,6 +815,7 @@ func _on_enemy_died(_pos: Vector3, reward: int = 0) -> void:
 		if _alive > 0 or _door_open:
 			return
 		if wave_index + 1 < waves.size():
+			_toast("下一波即将出现…", 1.2)
 			_spawn_wave(wave_index + 1)
 		else:
 			_on_room_cleared()
@@ -1782,7 +1843,7 @@ func _run_pot_test() -> void:
 	get_tree().quit()
 
 func _run_shop_test() -> void:
-	await get_tree().create_timer(0.5, true, false, true).timeout
+	await get_tree().create_timer(1.1, true, false, true).timeout   # 等传送门预警结束
 	# 1) 击杀掉灵韵
 	var c0: int = currency
 	for e in get_tree().get_nodes_in_group("enemy"):
@@ -2124,7 +2185,8 @@ func _run_room_test() -> void:
 	print("[room-test] 进光门: 强化面板=%s 卡片=%d" % [str(_pending_upgrade), _upgrade_cards.size()])
 	_choose_upgrade(0)
 	await get_tree().create_timer(0.3, true, false, true).timeout
-	print("[room-test] 选完: 层数=%d 敌人=%d" % [room_index, get_tree().get_nodes_in_group("enemy").size()])
+	await get_tree().create_timer(0.9, true, false, true).timeout
+	print("[room-test] 选完: 层数=%d 敌人=%d（等 0.7s 传送门预警后落地）" % [room_index, get_tree().get_nodes_in_group("enemy").size()])
 	get_tree().quit()
 
 func _demo_step(delta: float) -> void:
