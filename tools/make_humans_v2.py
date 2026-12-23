@@ -26,7 +26,7 @@ import bmesh
 import os
 import sys
 import math
-from mathutils import Vector, Matrix
+from mathutils import Vector, Matrix, Quaternion
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import make_humans as mh            # noqa: E402  复用人体/动画/导出管线 + props_*
@@ -50,7 +50,7 @@ CC0 = {
         ("hair/ponytail01/ponytail01.mhclo", (0.10, 0.07, 0.04), "Hair"),
         ("clothes/mindfront_kimono/mindfront_kimono.mhclo", (0.07, 0.11, 0.24), "Clothes"),
         ("clothes/culturalibre_hero_mask_1/culturalibre_hero_mask_1.mhclo", (0.04, 0.08, 0.10), "Clothes"),
-        ("clothes/toigo_gloves_medium/toigo_gloves_medium.mhclo", (0.11, 0.07, 0.04), "Clothes"),
+        ("clothes/culturalibre_hero-heroine_gloves_1/culturalibre_hero-heroine_gloves_1.mhclo", (0.11, 0.07, 0.04), "Clothes"),
         ("clothes/shoes01/shoes01.mhclo", (0.09, 0.06, 0.03), "Clothes"),
     ],
     "rusher": [
@@ -58,7 +58,7 @@ CC0 = {
         ("clothes/toigo_wool_pants/toigo_wool_pants.mhclo", (0.10, 0.04, 0.05), "Clothes"),
         ("clothes/culturalibre_hero-heroine_hood_1/culturalibre_hero-heroine_hood_1.mhclo",
          (0.09, 0.03, 0.05), "Clothes"),
-        ("clothes/toigo_gloves_medium/toigo_gloves_medium.mhclo", (0.08, 0.05, 0.04), "Clothes"),
+        ("clothes/culturalibre_hero-heroine_gloves_1/culturalibre_hero-heroine_gloves_1.mhclo", (0.08, 0.05, 0.04), "Clothes"),
         ("clothes/shoes01/shoes01.mhclo", (0.08, 0.05, 0.03), "Clothes"),
     ],
     "shield": [
@@ -66,7 +66,7 @@ CC0 = {
         ("clothes/toigo_wool_pants/toigo_wool_pants.mhclo", (0.08, 0.07, 0.10), "Clothes"),
         ("clothes/javherre_casco_caballero_templario_templar_knight_helmet/"
          "javherre_casco_caballero_templario_templar_knight_helmet.mhclo", (0.42, 0.46, 0.56), "Clothes"),
-        ("clothes/toigo_gloves_long/toigo_gloves_long.mhclo", (0.30, 0.34, 0.44), "Clothes"),
+        ("clothes/culturalibre_hero-heroine_gloves_1/culturalibre_hero-heroine_gloves_1.mhclo", (0.30, 0.34, 0.44), "Clothes"),
         ("clothes/shoes01/shoes01.mhclo", (0.10, 0.10, 0.14), "Clothes"),
     ],
     "shooter": [
@@ -74,7 +74,7 @@ CC0 = {
         ("clothes/toigo_wool_pants/toigo_wool_pants.mhclo", (0.04, 0.10, 0.07), "Clothes"),
         ("clothes/culturalibre_hero-heroine_hood_2/culturalibre_hero-heroine_hood_2.mhclo",
          (0.04, 0.10, 0.08), "Clothes"),
-        ("clothes/toigo_gloves_medium/toigo_gloves_medium.mhclo", (0.20, 0.14, 0.08), "Clothes"),
+        ("clothes/culturalibre_hero-heroine_gloves_1/culturalibre_hero-heroine_gloves_1.mhclo", (0.20, 0.14, 0.08), "Clothes"),
         ("clothes/shoes01/shoes01.mhclo", (0.18, 0.12, 0.07), "Clothes"),
     ],
 }
@@ -116,6 +116,102 @@ def _wear(bm, items):
         if o is not None:
             out.append(o)
     return out
+
+
+# --------------------------------------------------------------------------- CC0 武器：加载 + 烘焙 + 对齐到道具骨
+def _load_rigid_weapon(bm, rig, rel, tint, contract_mat=None):
+    """加载一件 CC0 武器 mhclo，把 rest 下的蒙皮形变烘进静态网格（顶点=世界坐标），
+    清掉 MPFB 的全身蒙皮与修饰器，对材质染色，并把第一个材质改名为 contract_mat
+    （Blade / Bow，命中游戏材质契约）。返回静态网格对象（尚未挂到道具骨）。
+    【顺序关键】必须在任何 mc.mat 之前调用——MPFB 加载资产会清孤儿数据块。"""
+    o = HumanService.add_mhclo_asset(mh.A(rel), bm, asset_type="Clothes", subdiv_levels=0)
+    if o is None:
+        print("[v2] 武器加载失败: %s" % rel)
+        return None
+    ad = rig.animation_data
+    saved_action = ad.action if ad else None
+    if ad:
+        ad.action = None
+    rig.data.pose_position = 'REST'
+    bpy.context.scene.frame_set(1)
+    bpy.context.view_layer.update()
+    dg = bpy.context.evaluated_depsgraph_get(); dg.update()
+    mw = o.matrix_world.copy()
+    ev = o.evaluated_get(dg)
+    new_me = bpy.data.meshes.new_from_object(ev)   # 含 armature 形变，局部坐标
+    new_me.transform(mw)                            # → 世界坐标
+    old_me = o.data
+    o.data = new_me
+    bpy.data.meshes.remove(old_me, do_unlink=True)
+    o.matrix_world = Matrix.Identity(4)
+    rig.data.pose_position = 'POSE'
+    if ad:
+        ad.action = saved_action
+    # 清 MPFB 蒙皮与修饰器：武器要刚体挂到道具骨，不能随身体肌肉变形
+    for g in list(o.vertex_groups):
+        o.vertex_groups.remove(g)
+    for m in list(o.modifiers):
+        o.modifiers.remove(m)
+    for i, m in enumerate(o.data.materials):
+        if m is None:
+            continue
+        m.use_fake_user = True
+        if tint is not None:
+            mh.tint_material(m, tint)
+        if contract_mat is not None and i == 0:
+            m.name = contract_mat
+    return o
+
+
+def _place_weapon(o, rig, bone_name, roll=0.0, center_grip=False):
+    """把已烘焙的静态武器网格对齐到目标骨：握把点→骨头，武器主轴（最远两点连线）→骨方向，
+    roll 绕骨轴微调朝向。center_grip=True 时握把取包围盒中心（弓：握把在弓身中央），
+    否则取离手最近的主轴端点（剑/锤：握把在柄尾）。直接改 o.data 顶点；
+    调用方再把 (o, bone_name) 交给 attach_props。"""
+    if o is None:
+        return
+    b = rig.data.bones.get(bone_name)
+    if b is None:
+        print("[v2] 警告: 找不到骨 %s，武器未对齐" % bone_name)
+        return
+    bh = rig.matrix_world @ Vector(b.head_local)
+    bt = rig.matrix_world @ Vector(b.tail_local)
+    target = (bt - bh)
+    if target.length < 1e-4:
+        return
+    target = target.normalized()
+    mw = o.matrix_world
+    verts = [mw @ v.co for v in o.data.vertices]
+    n = len(verts)
+    if n < 2:
+        return
+    # 找最远两点 = 武器主轴（剑=柄尖到剑尖；锤=柄尾到锤头；弓=上下弓梢）
+    a_idx, b_idx = 0, 1
+    best = (verts[0] - verts[1]).length_squared
+    for i in range(n):
+        vi = verts[i]
+        for j in range(i + 1, n):
+            d = (vi - verts[j]).length_squared
+            if d > best:
+                best = d; a_idx, b_idx = i, j
+    a, bb = verts[a_idx], verts[b_idx]
+    axis = (bb - a)
+    if axis.length < 1e-4:
+        return
+    axis = axis.normalized()
+    if center_grip:
+        xs = [v.x for v in verts]; ys = [v.y for v in verts]; zs = [v.z for v in verts]
+        grip = Vector(((min(xs) + max(xs)) * 0.5, (min(ys) + max(ys)) * 0.5, (min(zs) + max(zs)) * 0.5))
+    else:
+        hl = rig.matrix_world @ Vector(rig.data.bones["mixamorig:LeftHand"].head_local)
+        hr = rig.matrix_world @ Vector(rig.data.bones["mixamorig:RightHand"].head_local)
+        grip = a if min((a - hl).length, (a - hr).length) < min((bb - hl).length, (bb - hr).length) else bb
+    q = axis.rotation_difference(target)
+    if abs(roll) > 1e-6:
+        q = Quaternion(target, roll) @ q
+    T = Matrix.Translation(bh) @ q.to_matrix().to_4x4() @ Matrix.Translation(-grip)
+    o.data.transform(T)
+    o.location = (0, 0, 0); o.rotation_euler = (0, 0, 0); o.scale = (1, 1, 1)
 
 
 # --------------------------------------------------------------------------- 删手脚 / 烘 shape key
@@ -300,6 +396,8 @@ def build_player():
         "clothes": [],
     })
     _wear(bm, CC0["player"])          # 必须最先：先于任何 mc.mat
+    sword = _load_rigid_weapon(bm, rig, "clothes/joepal_crude_sword/joepal_crude_sword.mhclo",
+                               (0.78, 0.84, 0.95), "Blade")   # 真·长剑，材质改名 Blade
     hand_l, _ = mh.bone_pos(rig, "mixamorig:LeftHand")
     hand_r, _ = mh.bone_pos(rig, "mixamorig:RightHand")
     spine2, _ = mh.bone_pos(rig, "mixamorig:Spine2")
@@ -312,8 +410,7 @@ def build_player():
 
     M_CLOAK = _mat("pl_Cloak", (0.10, 0.20, 0.40), rough=0.82, tex="cloth", two_sided=True)
     M_SCARF = _mat("pl_Scarf", (0.84, 0.18, 0.28), emit=0.10, rough=0.75, tex="cloth", two_sided=True)
-    M_BLADE = _mat("Blade", (0.86, 0.95, 1.00), emit=1.1, metal=0.9, rough=0.16, tex="metal")
-    M_ARMOR = _mat("pl_Armor", (0.075, 0.10, 0.18), rough=0.5, metal=0.4, tex="metal")
+    # 注：Blade 材质来自 _load_rigid_weapon 把 crude_sword 的材质改名为 "Blade"
     M_LEATH = _mat("pl_Leather", (0.24, 0.16, 0.11), rough=0.7, tex="leather")
 
     props = outfit_player(rig)
@@ -332,19 +429,8 @@ def build_player():
     props.append((mc.cloth(0.11, 0.08, 0.40, M_SCARF, loc=(-0.08, 0.13, neck.z - 0.03),
                            rot=(math.radians(-22), math.radians(-8), -0.3),
                            folds=1.5, amp=0.035, seg=(8, 8)), "mixamorig:Spine2"))
-    blade = mc.lathe([(0.050, 0.0), (0.058, 0.16), (0.052, 0.52), (0.038, 0.84), (0.006, 1.02)],
-                     M_BLADE, seg=10, squash=(0.20, 1.0))
-    blade.location = hand_l + Vector((0.0, -0.02, -0.02))
-    blade.rotation_euler = (math.radians(90), 0, 0)
-    props.append((blade, "Weapon_L"))
-    props.append((mc.box((0.20, 0.055, 0.055), hand_l + Vector((0.0, -0.02, -0.02)), M_ARMOR,
-                   bevel=0.012, segs=2, shade_smooth=True), "Weapon_L"))
-    props.append((mc.tube(hand_l + Vector((0.0, 0.17, 0.01)), hand_l + Vector((0.0, -0.02, -0.01)),
-                          0.030, 0.030, M_LEATH, seg=10), "Weapon_L"))
-    for k in range(3):
-        props.append((mc.torus(0.032, 0.009, hand_l + Vector((0.0, 0.13 - 0.05 * k, 0.008 - 0.004 * k)),
-                               M_ARMOR, rot=(math.radians(90), 0, 0), mseg=14, nseg=5), "Weapon_L"))
-    props.append((mc.sph(0.036, hand_l + Vector((0.0, 0.19, 0.012)), M_ARMOR, seg=12), "Weapon_L"))
+    _place_weapon(sword, rig, "Weapon_L")
+    props.append((sword, "Weapon_L"))
     scab = mc.tube(spine2 + Vector((-0.10, 0.16, 0.10)), spine2 + Vector((-0.18, 0.34, -0.62)),
                    0.045, 0.028, M_LEATH, seg=12)
     props.append((scab, "mixamorig:Spine2"))
@@ -392,8 +478,18 @@ def build_rusher():
         "clothes": [],
     })
     _wear(bm, CC0["rusher"])          # 必须最先
-    props = mh.props_rusher(rig)        # 破布斗篷 + 弯刀（含 Weapon_L 骨 + Blade 材质）
+    sword = _load_rigid_weapon(bm, rig, "clothes/joepal_crude_sword/joepal_crude_sword.mhclo",
+                               (0.55, 0.58, 0.62), "Blade")   # 真·长剑代替图元弯刀
+    all_props = mh.props_rusher(rig)   # 破布斗篷 + 图元弯刀（含 Weapon_L 骨）
+    props = []
+    for p in all_props:
+        if p[1] == "Weapon_L":
+            bpy.data.objects.remove(p[0], do_unlink=True)   # 丢掉图元弯刀
+        else:
+            props.append(p)
     props += outfit_rusher(rig)
+    _place_weapon(sword, rig, "Weapon_L")
+    props.append((sword, "Weapon_L"))
     mh.attach_props(rig, props)
     old_M = mh.old_rest_matrices(mea.BONES["rusher"], "rusher")
     base_map = {
@@ -438,8 +534,18 @@ def build_shield():
         "clothes": [],
     })
     _wear(bm, CC0["shield"])          # 必须最先
-    props = mh.props_shield(rig)        # 裙甲 + 胸甲 + 大盾 + 短锤（含 Shield/Weapon_L 骨 + 材质）
+    hammer = _load_rigid_weapon(bm, rig, "clothes/culturalibre_war_hammer/culturalibre_war_hammer.mhclo",
+                                (0.55, 0.58, 0.62), None)   # 真·战锤代替图元短锤
+    all_props = mh.props_shield(rig)   # 裙甲 + 大盾 + 图元短锤（含 Shield/Weapon_L 骨）
+    props = []
+    for p in all_props:
+        if p[1] == "Weapon_L":
+            bpy.data.objects.remove(p[0], do_unlink=True)   # 丢掉图元短锤
+        else:
+            props.append(p)
     props += outfit_shield(rig)
+    _place_weapon(hammer, rig, "Weapon_L")
+    props.append((hammer, "Weapon_L"))
     mh.attach_props(rig, props)
     old_M = mh.old_rest_matrices(mea.BONES["shield"], "shield")
     base_map = {
@@ -480,8 +586,18 @@ def build_shooter():
         "clothes": [],
     })
     _wear(bm, CC0["shooter"])         # 必须最先
-    props = mh.props_shooter(rig)       # 披风 + 长弓 + 箭袋（含 Bow 骨 + Bow 材质）
+    bow = _load_rigid_weapon(bm, rig, "clothes/culturalibre_wooden_bow/culturalibre_wooden_bow.mhclo",
+                             (0.45, 0.30, 0.16), "Bow")   # 真·木弓代替图元长弓
+    all_props = mh.props_shooter(rig)  # 披风 + 图元长弓 + 箭袋（含 Bow 骨）
+    props = []
+    for p in all_props:
+        if p[1] == "Bow":
+            bpy.data.objects.remove(p[0], do_unlink=True)   # 丢掉图元长弓
+        else:
+            props.append(p)
     props += outfit_shooter(rig)
+    _place_weapon(bow, rig, "Bow", center_grip=True)
+    props.append((bow, "Bow"))
     mh.attach_props(rig, props)
     old_M = mh.old_rest_matrices(mea.BONES["shooter"], "shooter")
     base_map = {

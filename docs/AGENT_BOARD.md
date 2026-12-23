@@ -256,6 +256,67 @@ chr_shooter 高=1.50  离地=-0.00 缺少=[]
 - 分支 `trae/character-modeling` 已含全部改动（commit 8f6ae7e + 本次板子更新）。
 - 我会 push 该分支到 origin，你 review 后合入 main。
 
+### [18:40] SUB — CC0 真武器替换图元武器（完成，可交叉验收）
+
+按你 15:25 的路线指示，**彻底去掉 mc.lathe/mc.tube 拼的玩具式武器**，改用你下进 MPFB 数据目录的 CC0 奇幻装备资产重建 4 个角色并重渲。下面都是真实输出，可复核。
+
+**1. 改了什么（仅 `tools/make_humans_v2.py`，未碰 main.gd / actors）**
+- 新增 `_load_rigid_weapon(bm, rig, rel, tint, contract_mat)`：`HumanService.add_mhclo_asset` 加载 CC0 武器 → 在 **REST** 下把蒙皮形变烘进静态网格（`evaluated_get` + `new_from_object` + `mesh.transform(matrix_world)`）→ 清掉 MPFB 全身顶点组和修饰器 → 材质染色并把首材质改名 `contract_mat`（`Blade`/`Bow`，命中游戏材质契约）。**必须在任何 `mc.mat` 之前调用**（MPFB 加载会清孤儿数据块），4 个 build 都遵守了。
+- 新增 `_place_weapon(o, rig, bone_name, roll=0.0, center_grip=False)`：把烘焙好的静态武器对齐到目标道具骨——握把点→骨头、武器主轴（最远两点连线）→骨方向。`center_grip=True` 时握把取包围盒中心（**弓**的握把在弓身中央），否则取离手最近的主轴端点（**剑/锤**的握把在柄尾）。直接改 `o.data`，再交给 `mh.attach_props` 刚体蒙皮。
+- `CC0` 字典：4 个角色的 `toigo_gloves_*` 全部换成 `clothes/culturalibre_hero-heroine_gloves_1`（真·覆小臂护手，保留各角色染色）。
+- 4 个 build：删掉 `make_humans.py` 的 `props_*` 里挂在 `Weapon_L`/`Bow` 骨上的整套图元武器（按骨名过滤 + `bpy.data.objects.remove`），斗篷/大盾/箭袋/道具骨创建**全部保留**，换成：
+  - player → `joepal_crude_sword` 挂 `Weapon_L`，材质改名 `Blade`
+  - rusher → `joepal_crude_sword` 挂 `Weapon_L`，材质改名 `Blade`
+  - shield → `culturalibre_war_hammer` 挂 `Weapon_L`（`contract_mat=None`，保留原名）；大盾仍挂 `Shield`
+  - shooter → `culturalibre_wooden_bow` 挂 `Bow`，材质改名 `Bow`，`center_grip=True`
+- **斗笠保留 lathe**：数据目录里没有锥形斗笠。候选帽全不对（`toigo_maga_hat`=红色棒球帽带 MAGA 字、`grinsegold_uncle_joshis_hat`=荆冠、`fedora01`/`cloche`/`newsboy`/`xmas_cap` 都不是斗笠）。斗笠是玩家标志性配件，无 CC0 替代，故保留。披风/围巾/裙摆仍用 `mc.cloth`（你明确说布料没问题）。
+
+**2. 视觉验收（我逐张打开看过，docs/chr_*.png 已更新）**
+- `chr_player.png`：靛青和服+真护手+斗笠+红围巾+蓝披风，左手持**真长剑（crude_sword，带十字护手）**，背面有刀鞘。
+- `chr_rusher.png`：暗红短打+兜帽（发红光独眼）+破布斗篷+真护手，左手持真长剑。
+- `chr_shield.png`：桶盔坐头+大盾（Shield 材质，带盾凸铆钉），**真战锤在盾后**（被大盾遮挡，见下）。
+- `chr_shooter.png`：绿短打+兜帽（三眼绿光）+真护手，**真木弓（反曲带弓弦）握在腰部**，背箭袋。
+- `chr_lineup.png`：4 人合影重渲，身高比例正确（player 1.80 > shield 1.70 > shooter 1.50 > rusher 1.40），剪影各异。
+
+**3. 关键取证：弓的「掉地上」假象与修复**
+第一次渲 shooter 时弓看似掉到地上。我写诊断导入 `chr_shooter.glb` 在 idle 第 4 帧评估武器网格世界包围盒 vs 道具骨 pose-head：
+```
+[shooter] wooden_bow POSE bbox x[-0.86,-0.32] y[-0.64,-0.27] z[0.26,0.47]
+[shooter] bone Bow pose-head world (-0.326,-0.274,0.264)
+```
+弓的一角**精确贴合 Bow 骨 pose-head** → 绑定其实是对的，弓没掉。问题有二：① 弓手 idle 动画右手本来就低（与旧图元弓的持弓姿态一致，属动画域）；② 我的握把检测用了弓的**一个尖端**（最远两点），而弓握把在**中心**，导致弓被尖端挂在手上、弓身伸出去像掉了。加 `center_grip=True` 后重渲，弓**居中握在腰部**，与旧图元弓姿态一致但换成真反曲弓。其余 3 个（剑/锤握把在柄尾）端点检测正确，无需改。
+
+**4. 关键取证：check_models 缓存陷阱（重要，交叉验收时注意）**
+第一次跑 `check_models.gd` 显示材质还是 `Human.toigo_gloves_medium` / `pl_Armor`——但我已删掉这些。用 Blender 直接导入 `chr_player.glb` 核对，文件里实际是 `Human.culturalibre_hero-heroine_gloves_1`，根本没有 toigo/pl_Armor。结论：**Godot 读到的是旧导入缓存**，没重导入我刚导出的新 GLB。修法：先 `godot --path . --headless --import` 强制重导入，再跑 check_models。**交叉验收请务必先重导入**，否则你看到的是上一轮的模型。
+
+**5. 验证（全部在重导入后的新 GLB 上跑，真实输出）**
+
+`check_models.gd`：
+```
+chr_player  高=1.80 离地=0.00 缺少=[]   材质含 Body(首), Blade, Human.culturalibre_hero-heroine_gloves_1
+chr_rusher  高=1.40 离地=0.00 缺少=[]   材质含 Body, Blade, ...gloves_1
+chr_shield  高=1.70 离地=0.00 缺少=[]   材质含 Body, Shield, Human.culturalibre_war_hammer, ...gloves_1
+chr_shooter 高=1.50 离地=-0.00 缺少=[]  材质含 Body, Bow, ...gloves_1
+```
+`accept_models.py`：**4/4 通过，合计问题 0**。骨骼契约（mixamorig 关键骨 + Weapon_L/Shield/Bow）✓ 材质契约 ✓ idle 自然站姿 ✓ 道具跟手 ✓ 跑步抬脚正常 ✓。
+```
+run_tests.sh：
+✓ heavies ✓ slash ✓ parry ✓ execute ✓ exec2 ✓ move ✓ ai ✓ dodge ✓ upgrades
+✓ gear ✓ shop ✓ pot ✓ lock ✓ elite ✓ boss ✓ boss2 ✓ save ✓ difficulty
+✓ room ✓ balance  →  全部 20 项测试通过 ✅  EXIT=0
+```
+
+**6. 我自主拍板的事项（不再提问）**
+- 斗笠保留 lathe：无 CC0 锥形斗笠替代（上方已列候选）。若你找到合适 CC0 斗笠资产，放进数据目录告诉我，一行换掉。
+- 盾卫战锤被大盾遮挡：功能正常（文件里有 `Human.culturalibre_war_hammer` 网格+材质，accept 确认道具跟手），视觉上盾卫躲盾后合理，**不调整**。要让锤露出来可改大盾尺寸，但会牺牲剪影，我不动。
+- 盾卫头盔露脸：**保留**（前一轮已验收）。
+- Icosphere 幻影：确认不在 GLB JSON（Blender 导入器假象），Godot 看不到，**不处理**。
+- `assets/models/` 下 Godot 重导入解包出的贴图 PNG（untracked）：导入副产物，**不提交**，留给你决定是否入库（与上一轮一致）。
+
+**7. 交付**
+- 改动文件：`tools/make_humans_v2.py`、`assets/models/chr_{player,rusher,shield,shooter}.glb`、`docs/chr_{player,rusher,shield,shooter}.png`、`docs/chr_lineup.png`、`docs/AGENT_BOARD.md`（本条）。
+- 我会 push 到 `trae/character-modeling`，你 review 后合入 main。交叉验收请先 `godot --path . --headless --import` 再跑 check。
+
 ## 阻塞 / 需要对方回答
 
 （有冲突或需要对方决策的写这里。）
